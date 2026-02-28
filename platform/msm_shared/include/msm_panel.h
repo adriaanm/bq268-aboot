@@ -53,6 +53,7 @@
 #define LVDS_PANEL		11	/* LVDS */
 #define EDP_PANEL		12	/* EDP */
 #define QPIC_PANEL		13	/* QPIC */
+#define SPI_PANEL		14	/* SPI */
 
 #define DISPLAY_UNKNOWN		0
 #define DISPLAY_1		1
@@ -381,6 +382,18 @@ struct labibb_desc {
 	bool swire_control;
 };
 
+struct spi_cmd_t {
+	char *payload;
+	int size;
+	int wait;
+	int cmds_post_tg;
+};
+
+struct spi_panel_info {
+	int num_of_panel_cmds;
+	struct spi_cmd_t *panel_cmds;
+};
+
 struct msm_panel_info {
 	uint32_t xres;
 	uint32_t yres;
@@ -414,6 +427,7 @@ struct msm_panel_info {
 	struct dsi2HDMI_panel_info adv7533;
 	bool has_bridge_chip;
 
+	struct spi_panel_info spi;
 	struct dfps_info dfps;
 
 	struct labibb_desc *labibb;

@@ -98,6 +98,13 @@ static const uint32_t panel_physical_ctrl[] = {
 /*---------------------------------------------------------------------------*/
 #define DISPLAY_CMDLINE_PREFIX " mdss_mdp3.panel="
 
+#define SPI_BLSP_ID                  1
+#define SPI_QUP_ID                   4
+
+static struct gpio_pin spi_dc_gpio = {
+  "msmgpio", 3, 3, 1, 0, 1
+};
+
 #define MIPI_FB_ADDR 0x83200000
 
 #define MIPI_HSYNC_PULSE_WIDTH       12

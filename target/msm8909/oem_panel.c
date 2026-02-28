@@ -49,6 +49,7 @@
 #include "include/panel_auo_cx_qvga_cmd.h"
 #include "include/panel_auo_400p_cmd.h"
 #include "include/panel_auo_390p_cmd.h"
+#include <panel_st7735s_cmd.h>
 
 #if DSI2DPI_TC358762
 #include "include/mipi_tc358762_dsi2dpi.h"
@@ -92,6 +93,7 @@ enum {
 #if DSI2DPI_TC358762
 	ST7789V_VIDEO_PANEL,
 #endif
+	SPI_ST7735S_CMD_PANEL = 0xc,
 	UNKNOWN_PANEL
 };
 
@@ -115,6 +117,7 @@ static struct panel_list supp_panels[] = {
 #if DSI2DPI_TC358762
 	{"st7789v_video", ST7789V_VIDEO_PANEL},
 #endif
+	{"spi_st7735s_cmd", SPI_ST7735S_CMD_PANEL},
 };
 
 static uint32_t panel_id;
@@ -474,6 +477,16 @@ static int init_panel_data(struct panel_struct *panelstruct,
 		tc358762_init(panelstruct->panelresetseq);
 		break;
 #endif
+	case SPI_ST7735S_CMD_PANEL:
+		memset(panelstruct, 0, sizeof(struct panel_struct));
+		pinfo->xres = 128;
+		pinfo->yres = 160;
+		pinfo->bpp = 16;
+		pinfo->type = SPI_PANEL;
+		pinfo->spi.panel_cmds = st7735s_panel_cmds;
+		pinfo->spi.num_of_panel_cmds = ST7735S_PANEL_CMD_COUNT;
+		pan_type = PANEL_TYPE_SPI;
+		break;
 	case UNKNOWN_PANEL:
 	default:
 		memset(panelstruct, 0, sizeof(struct panel_struct));
@@ -559,9 +572,8 @@ int oem_panel_select(const char *panel_name, struct panel_struct *panelstruct,
 		}
 		break;
 	default:
-		dprintf(CRITICAL, "Display not enabled for %d HW type\n",
-			hw_id);
-		return PANEL_TYPE_UNKNOWN;
+		panel_id = SPI_ST7735S_CMD_PANEL;
+		break;
 	}
 
 panel_init:

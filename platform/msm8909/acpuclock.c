@@ -500,8 +500,7 @@ void clock_config_blsp_spi(uint8_t blsp_id, uint8_t qup_id)
 
 	snprintf(clk_name, sizeof(clk_name), "gcc_blsp1_qup%u_spi_apps_clk", qup_id);
 
-	/* Set the highest clk frequency by default for good performance. */
-	ret = clk_get_set_enable(clk_name, 50000000, 1);
+	ret = clk_get_set_enable(clk_name, 16000000, 1);
 
 	if (ret) {
 		dprintf(CRITICAL, "%s: Failed to enable %s\n", __func__, clk_name);

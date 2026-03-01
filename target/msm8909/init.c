@@ -45,6 +45,7 @@
 #include <platform/clock.h>
 #include <crypto5_wrapper.h>
 #include <partition_parser.h>
+#include <boot_device.h>
 #include <stdlib.h>
 #include <gpio.h>
 #include <rpm-smd.h>
@@ -63,8 +64,8 @@
 
 #define PMIC_ARB_CHANNEL_NUM    0
 #define PMIC_ARB_OWNER_ID       0
-#define TLMM_VOL_UP_BTN_GPIO    90
-#define TLMM_VOL_DOWN_BTN_GPIO  91
+#define TLMM_VOL_UP_BTN_GPIO    68
+#define TLMM_VOL_DOWN_BTN_GPIO  90
 
 #if PON_VIB_SUPPORT
 #define VIBRATE_TIME    250
@@ -212,56 +213,28 @@ void *target_mmc_device()
 /* Return 1 if vol_up pressed */
 int target_volume_up()
 {
-	static uint8_t first_time = 0;
-	uint8_t status = 0;
-
-	if (!first_time) {
-		gpio_tlmm_config(TLMM_VOL_UP_BTN_GPIO, 0, GPIO_INPUT, GPIO_PULL_UP, GPIO_2MA, GPIO_ENABLE);
-
-		/* Wait for the gpio config to take effect - debounce time */
-		udelay(10000);
-
-		first_time = 1;
-	}
-
-	/* Get status of GPIO */
-	status = gpio_status(TLMM_VOL_UP_BTN_GPIO);
-
-	/* Active low signal. */
-	return !status;
+	gpio_tlmm_config(TLMM_VOL_UP_BTN_GPIO, 0, GPIO_OUTPUT, GPIO_PULL_DOWN,
+			GPIO_2MA, GPIO_DISABLE);
+	gpio_set(TLMM_VOL_UP_BTN_GPIO, 2);
 }
 
 /* Return 1 if vol_down pressed */
 uint32_t target_volume_down()
 {
-	if ((board_hardware_id() == HW_PLATFORM_QRD) &&
-			(board_hardware_subtype() == SUB_TYPE_SKUT)) {
-		uint32_t status = 0;
-
-		gpio_tlmm_config(TLMM_VOL_DOWN_BTN_GPIO, 0, GPIO_INPUT, GPIO_PULL_UP, GPIO_2MA, GPIO_ENABLE);
-
-		/* Wait for the gpio config to take effect - debounce time */
-		thread_sleep(10);
-
-		/* Get status of GPIO */
-		status = gpio_status(TLMM_VOL_DOWN_BTN_GPIO);
-
-		/* Active low signal. */
-		return !status;
-	} else {
-		/* Volume down button tied in with PMIC RESIN. */
-		return pm8x41_resin_status();
-	}
+	gpio_tlmm_config(TLMM_VOL_DOWN_BTN_GPIO, 0, GPIO_INPUT, GPIO_PULL_UP,
+			GPIO_2MA, GPIO_ENABLE);
+	thread_sleep(10);
+	return gpio_status(TLMM_VOL_DOWN_BTN_GPIO);
 }
 
 static void target_keystatus()
 {
 	keys_init();
 
-	if(target_volume_down())
+	if(pm8x41_resin_status())
 		keys_post_event(KEY_VOLUMEDOWN, 1);
 
-	if(target_volume_up())
+	if(target_volume_down())
 		keys_post_event(KEY_VOLUMEUP, 1);
 
 }
@@ -317,7 +290,7 @@ static void set_ebi2_config()
 
 	/* Set the drive strength & pull control values */
 	tlmm_set_hdrive_ctrl(ebi2_hdrv_cfg, ARRAY_SIZE(ebi2_hdrv_cfg));
-	tlmm_set_pull_ctrl(ebi2_pull_cfg, ARRAY_SIZE(ebi2_pull_cfg));
+	tlmm_set_hdrive_ctrl(ebi2_pull_cfg, ARRAY_SIZE(ebi2_pull_cfg));
 
 }
 void target_init(void)
@@ -327,15 +300,12 @@ void target_init(void)
 #if VERIFIED_BOOT
 	int ret = 0;
 #endif
-	dprintf(INFO, "target_init()\n");
-
 	spmi_init(PMIC_ARB_CHANNEL_NUM, PMIC_ARB_OWNER_ID);
 
 	target_keystatus();
 
-#if BOOT_CONFIG_SUPPORT
 	platform_read_boot_config();
-#endif
+
 
 	if (platform_boot_dev_isemmc()) {
 		target_sdc_init();

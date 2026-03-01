@@ -75,9 +75,9 @@ void arm_syscall_handler(struct arm_fault_frame *frame)
 	exception_die(frame, -4, "unhandled syscall, halting\n");
 }
 
-void arm_undefined_handler(struct arm_fault_frame *frame)
+int arm_undefined_handler(struct arm_fault_frame *frame)
 {
-	exception_die(frame, -4, "undefined abort, halting\n");
+	return 1;
 }
 
 void arm_data_abort_handler(struct arm_fault_frame *frame)

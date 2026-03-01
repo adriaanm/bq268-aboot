@@ -31,6 +31,7 @@
 #define _PANEL_ST7735S_CMD_H_
 
 #include <msm_panel.h>
+#include <panel.h>
 
 static char st7735s_cmd0[] = { 0x11 };
 static char st7735s_cmd1[] = { 0xB1, 0x01, 0x08, 0x05 };
@@ -55,6 +56,27 @@ static char st7735s_cmd17[] = { 0x29 };
 static char st7735s_cmd18[] = { 0x2C };
 
 #define ST7735S_PANEL_CMD_COUNT 19
+
+static struct panel_config st7735s_panel_data = {
+	"qcom,mdss_spi_st7735s_cmd", "spi", "qcom,mdss-spi-panel",
+	0, 0, "DISPLAY_1", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL
+};
+
+static struct panel_resolution st7735s_panel_res = {
+	128, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
+static struct color_info st7735s_color = {
+	16, 0, 0, 0, 0, 0
+};
+
+static struct panel_reset_sequence st7735s_reset_seq = {
+	{1, 0, 1, 0, 0}, {20, 2, 20, 0, 0}, 2
+};
+
+static struct backlight st7735s_backlight = {
+	0, 0, 0, 0, 0, NULL
+};
 
 static struct spi_cmd_t st7735s_panel_cmds[ST7735S_PANEL_CMD_COUNT] = {
 	{ st7735s_cmd0, sizeof(st7735s_cmd0), 120, 0 },

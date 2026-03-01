@@ -110,22 +110,10 @@ static char *fastboot_option_menu[] = {
 static int big_factor = 2;
 static int common_factor = 1;
 
-static void wait_for_exit()
+static void __attribute__((noinline)) wait_for_exit()
 {
-	struct select_msg_info *select_msg;
-	select_msg = &msg_info;
-
-	mutex_acquire(&select_msg->msg_lock);
-	while(!select_msg->info.rel_exit == true) {
-		mutex_release(&select_msg->msg_lock);
-		thread_sleep(10);
-		mutex_acquire(&select_msg->msg_lock);
-	}
-	mutex_release(&select_msg->msg_lock);
-
-	is_thread_start = false;
-	fbcon_clear();
-	display_image_on_screen();
+	mutex_init(&msg_info.msg_lock);
+	is_thread_start = true;
 }
 
 void wait_for_users_action()

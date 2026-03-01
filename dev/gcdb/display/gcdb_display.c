@@ -331,6 +331,7 @@ static int mdss_dsi_bl_enable(uint8_t enable)
 {
 	int ret = NO_ERROR;
 
+	mdelay(25);
 	ret = panel_backlight_ctrl(enable);
 	if (ret)
 		dprintf(CRITICAL, "Backlight %s failed\n", enable ? "enable" :

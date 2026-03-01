@@ -478,14 +478,14 @@ static int init_panel_data(struct panel_struct *panelstruct,
 		break;
 #endif
 	case SPI_ST7735S_CMD_PANEL:
-		memset(panelstruct, 0, sizeof(struct panel_struct));
-		pinfo->xres = 128;
-		pinfo->yres = 160;
-		pinfo->bpp = 16;
-		pinfo->type = SPI_PANEL;
+		pan_type = PANEL_TYPE_SPI;
+		panelstruct->paneldata    = &st7735s_panel_data;
+		panelstruct->panelres     = &st7735s_panel_res;
+		panelstruct->color        = &st7735s_color;
+		panelstruct->panelresetseq   = &st7735s_reset_seq;
+		panelstruct->backlightinfo   = &st7735s_backlight;
 		pinfo->spi.panel_cmds = st7735s_panel_cmds;
 		pinfo->spi.num_of_panel_cmds = ST7735S_PANEL_CMD_COUNT;
-		pan_type = PANEL_TYPE_SPI;
 		break;
 	case UNKNOWN_PANEL:
 	default:
@@ -513,8 +513,6 @@ int oem_panel_select(const char *panel_name, struct panel_struct *panelstruct,
 			struct msm_panel_info *pinfo,
 			struct mdss_dsi_phy_ctrl *phy_db)
 {
-	uint32_t hw_id = board_hardware_id();
-	uint32_t platform_subtype = board_hardware_subtype();
 	int32_t panel_override_id;
 
 	if (panel_name) {
@@ -533,48 +531,7 @@ int oem_panel_select(const char *panel_name, struct panel_struct *panelstruct,
 			goto panel_init;
 		}
 	}
-	switch (hw_id) {
-	case HW_PLATFORM_SURF:
-	case HW_PLATFORM_MTP:
-	case HW_PLATFORM_RCM:
-		switch (platform_subtype) {
-		case BG_WTP:
-			panel_id = AUO_390P_CMD_PANEL;
-			break;
-#if DSI2DPI_TC358762
-		case LR3001:
-			panel_id = ST7789V_VIDEO_PANEL;
-			break;
-#endif
-		default:
-			panel_id = HX8394D_720P_VIDEO_PANEL;
-			break;
-		}
-		break;
-	case HW_PLATFORM_QRD:
-		switch (platform_subtype) {
-			case QRD_SKUA:
-				panel_id = HX8379A_FWVGA_SKUA_VIDEO_PANEL;
-				break;
-			case QRD_SKUC:
-				panel_id = ILI9806E_FWVGA_VIDEO_PANEL;
-				break;
-			case QRD_SKUE:
-				panel_id = HX8379C_FWVGA_VIDEO_PANEL;
-				break;
-			case QRD_SKUT:
-				panel_id = FL10802_FWVGA_VIDEO_PANEL;
-				break;
-			default:
-				dprintf(CRITICAL, "QRD Display not enabled for %d type\n",
-						platform_subtype);
-				return PANEL_TYPE_UNKNOWN;
-		}
-		break;
-	default:
-		panel_id = SPI_ST7735S_CMD_PANEL;
-		break;
-	}
+	panel_id = SPI_ST7735S_CMD_PANEL;
 
 panel_init:
 	phy_db->regulator_mode = DSI_PHY_REGULATOR_LDO_MODE;

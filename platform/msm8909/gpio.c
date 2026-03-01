@@ -150,29 +150,10 @@ void gpio_config_blsp_i2c(uint8_t blsp_id, uint8_t qup_id)
 		ASSERT(0);
 	}
 }
-
 void gpio_config_blsp_spi(uint8_t blsp_id, uint8_t qup_id)
 {
 	if(blsp_id == BLSP_ID_1) {
 		switch (qup_id) {
-
-			case QUP_ID_3:
-				/* configure SPI MOSI gpio */
-				gpio_tlmm_config(12, 1, GPIO_OUTPUT, GPIO_NO_PULL,
-					GPIO_16MA, GPIO_DISABLE);
-
-					/* configure SPI MISO gpio */
-				gpio_tlmm_config(13, 1, GPIO_OUTPUT, GPIO_NO_PULL,
-					GPIO_16MA, GPIO_DISABLE);
-
-				/* configure SPI CS_N gpio */
-				gpio_tlmm_config(14, 1, GPIO_OUTPUT, GPIO_NO_PULL,
-					GPIO_16MA, GPIO_DISABLE);
-
-				/* configure SPI CLK gpio */
-				gpio_tlmm_config(15, 1, GPIO_OUTPUT, GPIO_NO_PULL,
-					GPIO_16MA, GPIO_DISABLE);
-			break;
 
 			case QUP_ID_4:
 				/* configure SPI MOSI gpio */
@@ -197,7 +178,7 @@ void gpio_config_blsp_spi(uint8_t blsp_id, uint8_t qup_id)
 
 			case QUP_ID_2:
 
-
+			case QUP_ID_3:
 
 			case QUP_ID_5:
 			default:

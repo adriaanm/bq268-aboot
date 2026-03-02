@@ -66,6 +66,8 @@
 #define PMIC_ARB_OWNER_ID       0
 #define TLMM_VOL_UP_BTN_GPIO    68
 #define TLMM_VOL_DOWN_BTN_GPIO  90
+#define TLMM_KEY_F3_GPIO        90   /* side key single dot, active-low */
+#define TLMM_KEY_F6_GPIO        112  /* side key double dot, active-high */
 
 #if PON_VIB_SUPPORT
 #define VIBRATE_TIME    250
@@ -237,6 +239,19 @@ static void target_keystatus()
 	if(target_volume_down())
 		keys_post_event(KEY_VOLUMEUP, 1);
 
+	/* F3 (single dot) - active low: pressed when GPIO reads 0 */
+	gpio_tlmm_config(TLMM_KEY_F3_GPIO, 0, GPIO_INPUT, GPIO_PULL_UP,
+			GPIO_2MA, GPIO_ENABLE);
+	thread_sleep(10);
+	if(!gpio_status(TLMM_KEY_F3_GPIO))
+		keys_post_event(KEY_F3, 1);
+
+	/* F6 (double dot) - active high: pressed when GPIO reads 1 */
+	gpio_tlmm_config(TLMM_KEY_F6_GPIO, 0, GPIO_INPUT, GPIO_PULL_DOWN,
+			GPIO_2MA, GPIO_ENABLE);
+	thread_sleep(10);
+	if(gpio_status(TLMM_KEY_F6_GPIO))
+		keys_post_event(KEY_F6, 1);
 }
 
 static void set_sdc_power_ctrl()

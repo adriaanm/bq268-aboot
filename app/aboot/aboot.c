@@ -4439,7 +4439,7 @@ void aboot_init(const struct app_descriptor *app)
 		goto normal_boot;
 
 	/* Check if we should do something other than booting up */
-	if (keys_get_state(KEY_VOLUMEUP) && keys_get_state(KEY_VOLUMEDOWN))
+	if (keys_get_state(KEY_F3) && keys_get_state(KEY_F6))
 	{
 		dprintf(ALWAYS,"dload mode key sequence detected\n");
 		reboot_device(EMERGENCY_DLOAD);
@@ -4449,10 +4449,12 @@ void aboot_init(const struct app_descriptor *app)
 	}
 	if (!boot_into_fastboot)
 	{
-		if (keys_get_state(KEY_HOME) || keys_get_state(KEY_VOLUMEUP))
+		if (keys_get_state(KEY_HOME) || keys_get_state(KEY_VOLUMEUP)
+			|| keys_get_state(KEY_F3))
 			boot_into_recovery = 1;
 		if (!boot_into_recovery &&
-			(keys_get_state(KEY_BACK) || keys_get_state(KEY_VOLUMEDOWN)))
+			(keys_get_state(KEY_BACK) || keys_get_state(KEY_VOLUMEDOWN)
+			|| keys_get_state(KEY_F6)))
 			boot_into_fastboot = true;
 	}
 	#if NO_KEYPAD_DRIVER

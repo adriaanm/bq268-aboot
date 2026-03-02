@@ -117,7 +117,6 @@ static struct panel_list supp_panels[] = {
 #if DSI2DPI_TC358762
 	{"st7789v_video", ST7789V_VIDEO_PANEL},
 #endif
-	{"spi_st7735s_cmd", SPI_ST7735S_CMD_PANEL},
 };
 
 static uint32_t panel_id;
@@ -514,6 +513,9 @@ int oem_panel_select(const char *panel_name, struct panel_struct *panelstruct,
 			struct mdss_dsi_phy_ctrl *phy_db)
 {
 	int32_t panel_override_id;
+
+	board_hardware_id();
+	board_hardware_subtype();
 
 	if (panel_name) {
 		panel_override_id = panel_name_to_id(supp_panels,

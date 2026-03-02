@@ -425,9 +425,8 @@ struct msm_panel_info {
 	struct hdmi_panel_info hdmi;
 	struct edp_panel_info edp;
 	struct dsi2HDMI_panel_info adv7533;
-	bool has_bridge_chip;
-
 	struct spi_panel_info spi;
+	bool has_bridge_chip;
 	struct dfps_info dfps;
 
 	struct labibb_desc *labibb;

@@ -133,6 +133,41 @@ static int mdss_dsi_panel_power(uint8_t enable,
 	return ret;
 }
 
+static int mdss_spi_panel_power(uint8_t enable,
+				struct msm_panel_info *pinfo)
+{
+	int ret = NO_ERROR;
+
+	mdelay(20);
+	if (enable) {
+		ret = target_ldo_ctrl(enable, pinfo);
+		if (ret) {
+			dprintf(CRITICAL, "LDO control enable failed\n");
+			return ret;
+		}
+
+		ret = mdss_dsi_panel_reset(enable);
+		if (ret) {
+			dprintf(CRITICAL, "panel reset failed\n");
+			return ret;
+		}
+	} else {
+		ret = mdss_dsi_panel_reset(enable);
+		if (ret) {
+			dprintf(CRITICAL, "panel reset disable failed\n");
+			return ret;
+		}
+
+		ret = target_ldo_ctrl(enable, pinfo);
+		if (ret) {
+			dprintf(CRITICAL, "ldo control disable failed\n");
+			return ret;
+		}
+	}
+
+	return ret;
+}
+
 static int mdss_dsi_panel_pre_init(void)
 {
 	int ret = NO_ERROR;
@@ -569,6 +604,7 @@ int gcdb_display_init(const char *panel_name, uint32_t rev, void *base)
                 panel.fb.format = FB_FORMAT_RGB888;
 	} else if (pan_type == PANEL_TYPE_SPI) {
 		panel.panel_info.dest = DISPLAY_1;
+		panel.power_func = mdss_spi_panel_power;
 		panel.fb.width = panel.panel_info.xres;
 		panel.fb.height = panel.panel_info.yres;
 		panel.fb.stride = panel.panel_info.xres;

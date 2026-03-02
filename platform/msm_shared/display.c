@@ -127,9 +127,6 @@ int msm_display_config()
 		break;
 	case SPI_PANEL:
 		dprintf(INFO, "Config SPI PANEL.\n");
-		ret = mdss_spi_init();
-		if (ret)
-			goto msm_display_config_out;
 		ret = mdss_spi_panel_init(pinfo);
 		if (ret)
 			goto msm_display_config_out;

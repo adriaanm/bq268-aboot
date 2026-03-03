@@ -29,7 +29,8 @@ from collections import defaultdict
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
-    os.environ.get("EXT_STORAGE", "/Volumes/MoorsExt/vibe_ext"),
+    os.environ.get("EXT_STORAGE",
+        "/Volumes/MoorsExt/vibe_ext" if sys.platform == "darwin" else "/mnt/extssd"),
     "lk-build/lk-c25"))
 ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
 SYMBOL_TABLE = os.path.join(REPO_ROOT, "stock_symbol_table.json")

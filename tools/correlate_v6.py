@@ -18,11 +18,13 @@ import struct
 import hashlib
 import re
 import os
+import sys
 from collections import defaultdict, OrderedDict
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
-    os.environ.get("EXT_STORAGE", "/Volumes/MoorsExt/vibe_ext"),
+    os.environ.get("EXT_STORAGE",
+        "/Volumes/MoorsExt/vibe_ext" if sys.platform == "darwin" else "/mnt/extssd"),
     "lk-build/lk-c25"))
 ELF_PATH = os.path.join(LK_BUILD, "build-msm8909/lk")
 LK_SRC = LK_BUILD

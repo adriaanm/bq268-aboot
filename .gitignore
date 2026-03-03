@@ -15,3 +15,4 @@ archive/
 .vibe/
 .DS_Store
 __pycache__/
+tools/gcc48-wrapper/

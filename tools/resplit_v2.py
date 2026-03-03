@@ -33,7 +33,7 @@ LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
         "/Volumes/MoorsExt/vibe_ext" if sys.platform == "darwin" else "/mnt/extssd"),
     "lk-build/lk-c25"))
 ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
-SYMBOL_TABLE = os.path.join(REPO_ROOT, "stock_symbol_table.json")
+SYMBOL_TABLE = os.path.join(REPO_ROOT, "decompiled_v2", "stock_symbol_table.json")
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
 ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
 OUTPUT_DIR = os.path.join(REPO_ROOT, "decompiled_v2")

@@ -4,7 +4,7 @@
 
 This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootloader) from a **BQ268 "UdoSmart"** walkie-talkie device by **udotech**. The device runs MSM8909 (Snapdragon 210) with Android 8.1 Go.
 
-**Goal:** Rebuild the stock bootloader from CAF LK sources plus ODM-specific additions (SPI display panel driver, fastboot lockdown).
+**Goal:** Rebuild the stock bootloader from CAF LK sources plus ODM-specific additions (SPI display panel driver, fastboot lockdown). **Reconstruction complete** — 951/1101 stock functions matched, remaining gaps are compiler codegen differences and nice-to-have ODM features.
 
 ## Device Summary
 
@@ -17,17 +17,16 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
 ## Source Tag & Build
 
 - **CAF tag:** `LA.UM.6.6.c25-01000-89xx.0`
-- **Toolchain:** GCC 4.9 (`arm-linux-androideabi-4.9` via QEMU on aarch64 host)
+- **Toolchain:** GCC 4.8 (`arm-eabi-4.8`, bare-metal) via QEMU on aarch64 host — matches stock exactly (MSM8909 BoardConfig.mk uses `arm-eabi-4.8`)
 - **Build command:**
   ```bash
-  PATH="/tmp/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
+  PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
        ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
        USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
-       TOOLCHAIN_PREFIX=/tmp/gcc48-wrapper/arm-eabi- -j1
+       TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi- -j1
   ```
-- **Toolchain:** GCC 4.8 (`arm-eabi-4.8`) via QEMU on aarch64 host
-- **Build output:** `$LK_BUILD/build-msm8909/lk` (ELF with symbols)
-- **Size:** Rebuilt 536KB vs stock 527KB (8.6K gap)
+- **Build output:** `build-msm8909/lk` (ELF with symbols)
+- **Size:** Rebuilt 565KB vs stock 527KB (delta from re-enabled fastboot commands)
 
 ## Key Files
 
@@ -39,9 +38,9 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
 | `docs/memory_layout.md` | Full memory map reverse-engineered from disassembly: boot flow phases, address forcing, DDR checks, appended DTB search |
 | `decompiled_v2/` | Split decompilation: per-source-file modules mirroring LK tree layout |
 | `decompiled_v2/correlation.json` | Function correlation results |
-| `stock_symbol_table.json` | Reconstructed symbol table for stock binary |
-| `stock_symbols.idc` | IDA/Ghidra import script for stock symbols |
-| `stock_symbols.map` | Linker-style map for stock symbols |
+| `decompiled_v2/stock_symbol_table_gcc48.json` | Reconstructed symbol table for stock binary (GCC 4.8 correlations) |
+| `decompiled_v2/stock_symbols.idc` | IDA/Ghidra import script for stock symbols |
+| `decompiled_v2/stock_symbols.map` | Linker-style map for stock symbols |
 
 ## Scripts
 
@@ -85,12 +84,17 @@ Simulates the ODM aboot's boot.img validation — all checks verified against AR
 
 Usage: `python3 tools/check_bootimg.py <boot.img>`
 
+### `tools/compare_functions.py`
+Function-by-function comparison between stock `aboot.bin` and rebuilt LK ELF. Classifies each matched pair as EXACT/TRIVIAL/MODIFIED/MISMATCH, and reports STOCK_ONLY and REBUILT_ONLY functions. Outputs `comparison_report.md`.
+
+Usage: `python3 tools/compare_functions.py`
+
 ## ODM Modifications (vs stock CAF)
 
-1. **SPI display panel** — Custom ST7735S driver, SPI QUP driver (BLSP1 QUP5), clock config, GPIO setup. Not in any CAF branch.
-2. **Fastboot lockdown** — Only `getvar:` and `download:` commands registered (via `DISABLE_FASTBOOT_CMDS` or equivalent patch). No `flash:`, `boot`, `erase:`, `reboot`, etc.
-3. **QPSA signing** — Binary signed with Qualcomm test certificates
-4. **Address forcing** — Kernel/ramdisk/tags addresses hardcoded (header values ignored)
+1. **SPI display panel** — Custom ST7735S driver, SPI QUP driver (BLSP1 QUP5), clock config, GPIO setup. Not in any CAF branch. **Reconstructed.**
+2. **Fastboot lockdown** — Stock had only `getvar:` and `download:` (via `DISABLE_FASTBOOT_CMDS`). **We re-enabled all commands.**
+3. **QPSA signing** — Stock binary signed with Qualcomm test certificates. Not reproduced (irrelevant when unlocked).
+4. **Address forcing** — Kernel/ramdisk/tags addresses hardcoded (header values ignored). Present in CAF code.
 
 ## Boot Flow (from `docs/memory_layout.md`)
 
@@ -108,7 +112,7 @@ Usage: `python3 tools/check_bootimg.py <boot.img>`
 
 - **DTB must be appended to kernel** (`cat zImage dtb > zImage-dtb`), NOT in a separate `--dt` section
 - Header `kernel_addr`, `ramdisk_addr`, `tags_addr` are all **overridden** — values in boot.img have no effect
-- `fastboot boot` is **not supported** (command not registered)
+- `fastboot boot` was not supported in stock (command not registered); **re-enabled in our build**
 - Max kernel size before tags collision: ~33MB (`0x82100000 - 0x80008000`)
 
 ## Build Flags
@@ -121,92 +125,89 @@ Usage: `python3 tools/check_bootimg.py <boot.img>`
 | `ENABLE_VB_ATTEST` | 1 | VB attestation mode (eio state, shutdown on red) |
 | `OSVERSION_IN_BOOTIMAGE` | 1 | No dt_size in header → no QCDT path, appended DTB only |
 | `USER_BUILD_VARIANT` | true | User build, debug disabled |
-| `DISABLE_FASTBOOT_CMDS` | 1 | Only getvar/download registered |
-| `SIGNED_KERNEL` | 1 | QPSA test cert embedded (irrelevant when unlocked) |
+| `DISABLE_FASTBOOT_CMDS` | ~~1~~ (disabled) | Stock had only getvar/download; we re-enabled all fastboot commands |
+| `SIGNED_KERNEL` | 1 (stock only) | QPSA test cert embedded in stock (irrelevant when unlocked, not set in our build) |
 
 ## Build Workflow
 
-### Environment Variables
-
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `EXT_STORAGE` | `/Volumes/MoorsExt/vibe_ext` | External storage root (was `/mnt/extssd` on Linux) |
-| `LK_BUILD` | `$EXT_STORAGE/lk-build/lk-c25` | LK build worktree with compiled ELF |
-
 ### Toolchain Setup (aarch64 host)
-The AOSP GCC 4.9 prebuilt is x86_64. We run it via `qemu-x86_64`:
-```
-PREBUILT="$EXT_STORAGE/src/lineage/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9"
-```
-Wrapper scripts at `/tmp/gcc49-wrapper/arm-eabi-*` map `arm-eabi-gcc` → `qemu-x86_64 -L /usr/x86_64-linux-gnu $PREBUILT/bin/real-arm-linux-androideabi-gcc`.
+The AOSP GCC 4.8 prebuilt (`arm-eabi-4.8`) is x86_64-only. On aarch64 hosts, we run it via `qemu-x86_64` using wrapper scripts in `tools/gcc48-wrapper/` (gitignored, host-specific paths).
 
-Key: use `real-arm-linux-androideabi-gcc` (ELF binary), not `arm-linux-androideabi-gcc` (Python wrapper that fails under qemu).
+Generate wrappers:
+```bash
+PREBUILT="/path/to/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8"
+mkdir -p tools/gcc48-wrapper
+for tool in $PREBUILT/bin/arm-eabi-*; do
+  printf '#!/bin/sh\nexec qemu-x86_64 -L /usr/x86_64-linux-gnu %s "$@"\n' "$tool" \
+    > tools/gcc48-wrapper/$(basename "$tool")
+done
+chmod +x tools/gcc48-wrapper/*
+```
 
-### Source Tree
+### Build
 ```bash
-git worktree add $LK_BUILD LA.UM.6.6.c25-01000-89xx.0
+PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
+     ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
+     USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
+     TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi- -j1
 ```
-Build:
-```bash
-cd $LK_BUILD
-PATH="/tmp/gcc49-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
-     ENABLE_DISPLAY=1 USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user -j1
-```
-Note: `-j1` required because qemu emulation is slow and parallel make causes OOM. The `lk.lst` step fails (missing c++filt) but `build-msm8909/lk` is already linked by then.
+Note: `-j1` required because qemu emulation is slow and parallel make causes OOM.
 
 ### Build Output
-- `$LK_BUILD/build-msm8909/lk` — unstripped ELF with debug symbols (for nm, addr2line, objdump)
-- `$LK_BUILD/build-msm8909/lk.bin` — raw binary
+- `build-msm8909/lk` — unstripped ELF with debug symbols (for nm, addr2line, objdump)
+- `build-msm8909/lk.bin` — raw binary
 
 ## Binary Comparison (Stock vs Rebuilt)
 
-### Current State (SPI cherry-picks applied + DISABLE_FASTBOOT_CMDS)
+### Function-level Matching (via `tools/compare_functions.py`)
 
-| Metric | Stock | Rebuilt | Delta |
-|--------|------:|--------:|------:|
-| LOAD FileSiz | 527,436 | 519,008 | -8,428 (-1.6%) |
-| LOAD MemSiz | 738,536 | 722,648 | -15,888 |
-| Fastboot cmds | getvar, download | getvar, download | Match |
+| Category | Count | Bytes |
+|----------|------:|------:|
+| EXACT | 37 | 9,724 |
+| TRIVIAL | 914 | 231,828 |
+| MODIFIED | 41 | 33,936 |
+| MISMATCH | 2 | 616 |
+| STOCK_ONLY | 107 | 42,464 |
+| REBUILT_ONLY | 453 | 100,284 |
 
-### Applied Cherry-picks
+**951 functions matched** (EXACT + TRIVIAL) out of 1,101 stock functions.
+Stock LOAD: 527,436 B. Rebuilt LOAD: 565,448 B (+38K from re-enabled fastboot commands).
+
+The 41 MODIFIED are all unfixable (compiler codegen differences, libgcc, openssl, register scheduling, `__LINE__` offsets). The 2 MISMATCH are `platform_boot_dev_cmdline` and `sdhci_set_uhs_mode`.
+
+### Applied Cherry-picks (SPI display infrastructure)
 - `beabb3322` — SPI QUP driver (kept as-is, stock uses this version)
 - `6788fadf3` — GPIO/clock (trimmed QUP3/QUP4 clocks, kept only QUP5)
 - `e9647e200` — mdss_spi.c, display.c hooks, target_display.c weak stubs
 - Skipped `eae909816` (SPI read — stock doesn't have read support)
 
-### Additional Patches Applied
-- Added `SPI_PANEL` panel type define (14) to `msm_panel.h`
-- Added `struct spi_panel_info` and `struct spi_cmd_t` to `msm_panel.h`
-- Added `SPI_BLSP_ID=1`, `SPI_QUP_ID=4`, `spi_dc_gpio` (pin 3) to target display.h
-- Removed QUP3/QUP4 SPI defines from iomap.h, clock structs from msm8909-clock.c
+### ODM Patches Applied
+- ST7735S init sequence (128x160, RGB565, 19 init commands) in `panel_st7735s_cmd.h`
+- `oem_panel_select` case 0xc for ST7735S, matching stock binary layout
+- `SPI_PANEL` panel type (14), `spi_panel_info` / `spi_cmd_t` structs in `msm_panel.h`
+- `SPI_BLSP_ID=1`, `SPI_QUP_ID=4`, `spi_dc_gpio` (pin 3) in target display.h
+- Trimmed QUP3/QUP4 SPI defines from iomap.h, clock structs from msm8909-clock.c
+- `mdss_spi_panel_power` in gcdb_display.c, removed redundant `mdss_spi_init()` call
+- `target_volume_up/down` rewritten to match stock GPIO patterns
+- `target_keystatus` patched (pm8x41_resin_status, swapped key codes)
+- `target_init` patched (removed dprintf, added platform_read_boot_config)
+- `arm_undefined_handler` changed to no-op (`return 1`)
+- `wait_for_exit` mutex init pattern to match stock
+- `mdss_dsi_bl_enable` added `mdelay(25)` before backlight ctrl
 
-### Missing Strings (5 meaningful, rest is cert/noise)
-
-| String | Category | Status |
-|--------|----------|--------|
-| `If power key is not pressed:` | Off-mode-charge | ODM patch needed |
-| `Your device will poweroff in 30 seconds` | Off-mode-charge | ODM patch needed |
-| `Image address should not be NULL` | aboot error check | Minor |
-| `QSEEcom...boot state...error` | QSEE verified boot | Minor format diff |
-| `QSEEcom...keymaster version...error` | QSEE verified boot | Minor format diff |
+### Post-Reconstruction Improvements (intentional divergences from stock)
+- **Fastboot re-enabled** — `DISABLE_FASTBOOT_CMDS` commented out; adds flash, erase, reboot, etc.
+- **F3/F6 key mapping** — side keys (single/double dot) mapped to recovery/fastboot boot modes
+- **F3+F6 combo** — triggers emergency download mode
 
 ### QPSA Certificates
 Stock has embedded QPSA F4 TEST CA0 certificate (~1.3KB). **Irrelevant when unlocked** — `boot_verify_image()` is skipped entirely when `device.is_unlocked == true`.
 
 ## Remaining Gaps
 
-### 1. ODM ST7735S Panel Code (BLOCKING for display)
-The CAF SPI infrastructure is now in place. Still need to add:
-- ST7735S init sequence (128x160, RGB565, 19 init commands)
-- `oem_panel_select` case 0xc for ST7735S
-- Panel configuration in target display files
-Source: reverse-engineer from `decompiled_v2/_odm/`
+### 1. Off-Mode-Charge (nice-to-have)
+ODM patched `aboot_init()` to check `off-mode-charge` DT property. If charging and power key not pressed, shows message and powers off after 30 seconds. 2 missing strings: `If power key is not pressed:` and `Your device will poweroff in 30 seconds`.
 
-### 2. Off-Mode-Charge (nice-to-have)
-ODM patched `aboot_init()` to check `off-mode-charge` DT property. If charging and power key not pressed, shows message and powers off after 30 seconds. 2 missing strings.
-
-### 3. Remaining 8K Size Gap
-Rebuilt is 8K smaller than stock. Gap likely from:
-- Missing ODM panel init data (ST7735S command tables)
-- Off-mode-charge code
-- Minor code path differences
+### 2. Minor String Differences
+- `Image address should not be NULL` — aboot error check not yet added
+- `QSEEcom...boot state/keymaster version...error` — minor format differences vs stock

@@ -20,11 +20,14 @@ import re
 import os
 from collections import defaultdict, OrderedDict
 
-ELF_PATH = "/tmp/lk-build/lk-c25/build-msm8909/lk"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
+    os.environ.get("EXT_STORAGE", "/Volumes/MoorsExt/vibe_ext"),
+    "lk-build/lk-c25"))
+ELF_PATH = os.path.join(LK_BUILD, "build-msm8909/lk")
+LK_SRC = LK_BUILD
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
 ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
-LK_SRC = "/tmp/lk-build/lk-c25"
 BASE_ADDR = 0x8f600000
 
 def load_segment(path):
@@ -69,7 +72,7 @@ def get_source_map(functions):
             if j+1<len(lines):
                 idx = i + j//2
                 if idx < len(functions):
-                    loc = lines[j+1].replace('/tmp/lk-build/lk-c25/','')
+                    loc = lines[j+1].replace(LK_SRC + '/','')
                     sf = loc.rsplit(':',1)[0] if ':' in loc else loc
                     addr_map[functions[idx]['address']] = {'func': lines[j], 'source': loc, 'file': sf}
     return addr_map

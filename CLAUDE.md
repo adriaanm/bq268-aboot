@@ -26,7 +26,7 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
        TOOLCHAIN_PREFIX=/tmp/gcc48-wrapper/arm-eabi- -j1
   ```
 - **Toolchain:** GCC 4.8 (`arm-eabi-4.8`) via QEMU on aarch64 host
-- **Build output:** `/tmp/lk-build/lk-c25-gcc48/build-msm8909/lk` (ELF with symbols)
+- **Build output:** `$LK_BUILD/build-msm8909/lk` (ELF with symbols)
 - **Size:** Rebuilt 536KB vs stock 527KB (8.6K gap)
 
 ## Key Files
@@ -126,10 +126,17 @@ Usage: `python3 tools/check_bootimg.py <boot.img>`
 
 ## Build Workflow
 
+### Environment Variables
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `EXT_STORAGE` | `/Volumes/MoorsExt/vibe_ext` | External storage root (was `/mnt/extssd` on Linux) |
+| `LK_BUILD` | `$EXT_STORAGE/lk-build/lk-c25` | LK build worktree with compiled ELF |
+
 ### Toolchain Setup (aarch64 host)
 The AOSP GCC 4.9 prebuilt is x86_64. We run it via `qemu-x86_64`:
 ```
-PREBUILT="/mnt/extssd/src/lineage/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9"
+PREBUILT="$EXT_STORAGE/src/lineage/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9"
 ```
 Wrapper scripts at `/tmp/gcc49-wrapper/arm-eabi-*` map `arm-eabi-gcc` → `qemu-x86_64 -L /usr/x86_64-linux-gnu $PREBUILT/bin/real-arm-linux-androideabi-gcc`.
 
@@ -137,19 +144,19 @@ Key: use `real-arm-linux-androideabi-gcc` (ELF binary), not `arm-linux-androidea
 
 ### Source Tree
 ```bash
-git -C /root/lk worktree add /tmp/lk-build/lk-c25 LA.UM.6.6.c25-01000-89xx.0
+git worktree add $LK_BUILD LA.UM.6.6.c25-01000-89xx.0
 ```
 Build:
 ```bash
-cd /tmp/lk-build/lk-c25
+cd $LK_BUILD
 PATH="/tmp/gcc49-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
      ENABLE_DISPLAY=1 USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user -j1
 ```
 Note: `-j1` required because qemu emulation is slow and parallel make causes OOM. The `lk.lst` step fails (missing c++filt) but `build-msm8909/lk` is already linked by then.
 
 ### Build Output
-- `build-msm8909/lk` — unstripped ELF with debug symbols (for nm, addr2line, objdump)
-- `build-msm8909/lk.bin` — raw binary
+- `$LK_BUILD/build-msm8909/lk` — unstripped ELF with debug symbols (for nm, addr2line, objdump)
+- `$LK_BUILD/build-msm8909/lk.bin` — raw binary
 
 ## Binary Comparison (Stock vs Rebuilt)
 

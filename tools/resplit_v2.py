@@ -28,6 +28,9 @@ import sys
 from collections import defaultdict
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
+    os.environ.get("EXT_STORAGE", "/Volumes/MoorsExt/vibe_ext"),
+    "lk-build/lk-c25"))
 ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
 SYMBOL_TABLE = os.path.join(REPO_ROOT, "stock_symbol_table.json")
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
@@ -441,7 +444,7 @@ def main():
         # Determine compare-with path
         compare_with = ""
         if not output_path.startswith('_'):
-            compare_with = f"\n * Compare with: /tmp/lk-build/lk-c25/{output_path}"
+            compare_with = f"\n * Compare with: {LK_BUILD}/{output_path}"
 
         with open(full_path, 'w') as f:
             f.write(f"/* Decompiled from stock aboot.bin — {output_path}\n")

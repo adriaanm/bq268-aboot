@@ -10,3 +10,8 @@ target/*/tools/mkheader
 cscope.*
 ncscope.*
 
+# Project-specific
+archive/
+.vibe/
+.DS_Store
+__pycache__/

@@ -27,11 +27,12 @@ import struct
 import sys
 from collections import defaultdict
 
-ABOOT_C = "/root/lk/decompiled_aboot_src/aboot.c"
-SYMBOL_TABLE = "/root/lk/stock_symbol_table.json"
-FUNCTIONS_JSON = "/root/lk/decompiled_aboot_src/functions.json"
-ABOOT_BIN = "/root/lk/aboot.bin"
-OUTPUT_DIR = "/root/lk/decompiled_v2"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
+SYMBOL_TABLE = os.path.join(REPO_ROOT, "stock_symbol_table.json")
+FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
+ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
+OUTPUT_DIR = os.path.join(REPO_ROOT, "decompiled_v2")
 
 
 def parse_functions_from_c(filepath):

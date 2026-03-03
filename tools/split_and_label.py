@@ -22,11 +22,12 @@ import json
 import os
 import re
 
-ABOOT_C = "/root/lk/decompiled_aboot_src/aboot.c"
-CORRELATION = "/root/lk/decompiled_aboot_src/correlation_enhanced.json"
-FUNCTIONS_JSON = "/root/lk/decompiled_aboot_src/functions.json"
-OUTPUT_DIR = "/root/lk/decompiled_aboot_src/split"
-ABOOT_BIN = "/root/lk/aboot.bin"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
+CORRELATION = os.path.join(REPO_ROOT, "decompiled_v2/correlation.json")
+FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
+OUTPUT_DIR = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/split")
+ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
 
 def parse_functions_from_c(filepath):
     """Parse the monolithic C file into individual function bodies."""

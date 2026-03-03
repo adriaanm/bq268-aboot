@@ -33,18 +33,19 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
 
 | File | Purpose |
 |------|---------|
-| `aboot.bin` | Stock binary ELF (LOAD at 0x8000, VA 0x8f600000, 515KB) |
-| `aboot_archeo.md` | Tag archaeology: how the CAF tag was identified via string bracketing, build flag inference, and branch elimination |
-| `boot_analysis.md` | Boot image structure: header fields, DTB handling, kernel/keypad/DTS analysis, kernel build strategy |
-| `device_properties.md` | Device properties from `getprop`/`build.prop`, partition layout, fastboot vars |
-| `memory_layout.md` | Full memory map reverse-engineered from disassembly: boot flow phases, address forcing, DDR checks, appended DTB search |
-| `decompiled_aboot_src/aboot.c` | Monolithic Ghidra decompilation (1101 functions) |
-| `decompiled_aboot_src/correlation_enhanced.json` | Function correlation results |
-| `decompiled_aboot_src/split/` | Split output: `lk_stock/`, `odm_custom/`, `asm_stubs/` |
+| `docs/aboot_archeo.md` | Tag archaeology: how the CAF tag was identified via string bracketing, build flag inference, and branch elimination |
+| `docs/boot_analysis.md` | Boot image structure: header fields, DTB handling, kernel/keypad/DTS analysis, kernel build strategy |
+| `docs/device_properties.md` | Device properties from `getprop`/`build.prop`, partition layout, fastboot vars |
+| `docs/memory_layout.md` | Full memory map reverse-engineered from disassembly: boot flow phases, address forcing, DDR checks, appended DTB search |
+| `decompiled_v2/` | Split decompilation: per-source-file modules mirroring LK tree layout |
+| `decompiled_v2/correlation.json` | Function correlation results |
+| `stock_symbol_table.json` | Reconstructed symbol table for stock binary |
+| `stock_symbols.idc` | IDA/Ghidra import script for stock symbols |
+| `stock_symbols.map` | Linker-style map for stock symbols |
 
 ## Scripts
 
-### `correlate_functions.py` (v5)
+### `tools/correlate_functions.py` (v5)
 Matches Ghidra-decompiled functions from stock `aboot.bin` against the compiled LK ELF using 6 passes:
 1. **Exact binary hash** — identical machine code
 2. **Masked ARM signature** — ignores relocatable fields (MOVW/MOVT immediates, branch offsets, PC-relative loads)
@@ -53,12 +54,12 @@ Matches Ghidra-decompiled functions from stock `aboot.bin` against the compiled 
 5. **Positional** — fills gaps between anchor matches within the same source file
 6. **Name in string** — function name appears in its own debug/error strings
 
-### `correlate_v6.py` (v6, region-based)
+### `tools/correlate_v6.py` (v6, region-based)
 Enhanced version adding two-phase region matching:
 - Phase 1: Same string/binary passes as v5 to establish anchor points
 - Phase 2: Uses linker layout insight (object files link in consistent order) to map ELF source-file regions onto stock binary address ranges, then matches remaining functions by count and position within each region
 
-### `classify_functions.py`
+### `tools/classify_functions.py`
 Post-processing step that classifies still-unmatched functions using:
 - **String file references** — many functions contain `__FILE__` paths (e.g., `"platform/msm_shared/scm.c"`) from assert/dprintf macros
 - **ODM indicators** — SPI/ST7735S-related strings identify ODM additions
@@ -66,13 +67,13 @@ Post-processing step that classifies still-unmatched functions using:
 
 Results: 439/1101 functions classified (52.3% by code bytes). 662 remain unclassified (mostly small utility/crypto functions without strings).
 
-### `split_and_label.py`
-Splits the monolithic `aboot.c` into per-source-file modules using correlation data:
-- Renames `FUN_xxxxxxxx` to proper ELF symbol names where known
-- Groups into `lk_stock/<source_file>.c`, `odm_custom/odm_unknown.c`, `asm_stubs/FUN_xxx.S`
-- Generates `function_index.json` with complete function map
+### `tools/split_and_label.py`
+Splits the monolithic `aboot.c` into per-source-file modules using correlation data (v1, produces `decompiled_aboot_src/split/`).
 
-### `check_bootimg.py`
+### `tools/resplit_v2.py`
+Improved v2 splitter that produces `decompiled_v2/` with proper LK source tree layout.
+
+### `tools/check_bootimg.py`
 Simulates the ODM aboot's boot.img validation — all checks verified against ARM32 disassembly. Validates:
 - Header magic, page size, integer overflow
 - Scratch buffer / aboot memory overlap
@@ -82,7 +83,7 @@ Simulates the ODM aboot's boot.img validation — all checks verified against AR
 - **Appended DTB search** (the critical check — this ODM ignores dt_size section entirely)
 - DTB board-id matching feasibility (qcom,msm-id / qcom,board-id / qcom,pmic-id)
 
-Usage: `python3 check_bootimg.py <boot.img>`
+Usage: `python3 tools/check_bootimg.py <boot.img>`
 
 ## ODM Modifications (vs stock CAF)
 
@@ -91,7 +92,7 @@ Usage: `python3 check_bootimg.py <boot.img>`
 3. **QPSA signing** — Binary signed with Qualcomm test certificates
 4. **Address forcing** — Kernel/ramdisk/tags addresses hardcoded (header values ignored)
 
-## Boot Flow (from `memory_layout.md`)
+## Boot Flow (from `docs/memory_layout.md`)
 
 1. Read boot/recovery from eMMC into scratch (`0x90100000`)
 2. Parse ANDROID! header, validate sizes
@@ -192,7 +193,7 @@ The CAF SPI infrastructure is now in place. Still need to add:
 - ST7735S init sequence (128x160, RGB565, 19 init commands)
 - `oem_panel_select` case 0xc for ST7735S
 - Panel configuration in target display files
-Source: reverse-engineer from `decompiled_aboot_src/split/odm_custom/`
+Source: reverse-engineer from `decompiled_v2/_odm/`
 
 ### 2. Off-Mode-Charge (nice-to-have)
 ODM patched `aboot_init()` to check `off-mode-charge` DT property. If charging and power key not pressed, shows message and powers off after 30 seconds. 2 missing strings.

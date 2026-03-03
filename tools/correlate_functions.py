@@ -17,8 +17,9 @@ import os
 from collections import defaultdict
 
 ELF_PATH = "/tmp/lk-build/lk-c25/build-msm8909/lk"
-FUNCTIONS_JSON = "/root/lk/decompiled_aboot_src/functions.json"
-ABOOT_BIN = "/root/lk/aboot.bin"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
+ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
 LK_SRC = "/tmp/lk-build/lk-c25"  # Source tree used for compilation
 BASE_ADDR = 0x8f600000
 
@@ -444,7 +445,7 @@ def main():
                 'status': gf.get('status', 'ok'),
             })
 
-    out_path = '/root/lk/decompiled_aboot_src/correlation.json'
+    out_path = os.path.join(REPO_ROOT, 'decompiled_v2/correlation.json')
     with open(out_path, 'w') as f:
         json.dump(json_out, f, indent=2)
     print(f"\nJSON written to {out_path}")

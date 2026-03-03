@@ -13,11 +13,12 @@ import struct
 import os
 from collections import defaultdict
 
-CORRELATION = "/root/lk/decompiled_aboot_src/correlation.json"
-FUNCTIONS_JSON = "/root/lk/decompiled_aboot_src/functions.json"
-ABOOT_BIN = "/root/lk/aboot.bin"
-ABOOT_C = "/root/lk/decompiled_aboot_src/aboot.c"
-OUTPUT = "/root/lk/decompiled_aboot_src/correlation_enhanced.json"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORRELATION = os.path.join(REPO_ROOT, "decompiled_v2/correlation.json")
+FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
+ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
+ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
+OUTPUT = os.path.join(REPO_ROOT, "decompiled_v2/correlation_enhanced.json")
 BASE_ADDR = 0x8f600000
 
 # Known LK source file patterns (filename -> likely source path)

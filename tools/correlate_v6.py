@@ -21,8 +21,9 @@ import os
 from collections import defaultdict, OrderedDict
 
 ELF_PATH = "/tmp/lk-build/lk-c25/build-msm8909/lk"
-FUNCTIONS_JSON = "/root/lk/decompiled_aboot_src/functions.json"
-ABOOT_BIN = "/root/lk/aboot.bin"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
+ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
 LK_SRC = "/tmp/lk-build/lk-c25"
 BASE_ADDR = 0x8f600000
 
@@ -447,9 +448,9 @@ def main():
                 'ghidra_addr': f"0x{gf['address']:08x}", 'ghidra_name': gf['name'],
                 'ghidra_size': gf['size'], 'strings': sorted(gf.get('strings', set())),
                 'status': gf.get('status','ok')})
-    with open('/root/lk/decompiled_aboot_src/correlation.json','w') as f:
+    with open(os.path.join(REPO_ROOT, 'decompiled_v2/correlation.json'),'w') as f:
         json.dump(json_out, f, indent=2)
-    print(f"\nJSON written to decompiled_aboot_src/correlation.json")
+    print(f"\nJSON written to decompiled_v2/correlation.json")
 
 if __name__ == '__main__':
     main()

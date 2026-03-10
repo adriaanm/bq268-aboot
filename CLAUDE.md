@@ -2,9 +2,9 @@
 
 ## Overview
 
-This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootloader) from a **BQ268 "UdoSmart"** walkie-talkie device by **udotech**. The device runs MSM8909 (Snapdragon 210) with Android 8.1 Go.
+This is a fork of the CAF LK (Little Kernel) bootloader targeting only the **BQ268 "UdoSmart"** walkie-talkie device by **udotech**. The device runs MSM8909 (Snapdragon 210) with Android 8.1 Go.
 
-**Goal:** Rebuild the stock bootloader from CAF LK sources plus ODM-specific additions (SPI display panel driver, fastboot lockdown). **Reconstruction complete** — 951/1101 stock functions matched, remaining gaps are compiler codegen differences and nice-to-have ODM features.
+The project reconstructs the stock `aboot.bin` from CAF LK sources plus ODM-specific additions (SPI display panel driver, fastboot re-enabled). **Reconstruction complete** — 951/1101 stock functions matched, remaining gaps are compiler codegen differences and nice-to-have ODM features. Verified Boot is intentionally disabled (device is for personal dev use).
 
 ## Device Summary
 
@@ -18,12 +18,10 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
 
 - **CAF tag:** `LA.UM.6.6.c25-01000-89xx.0`
 - **Toolchain:** GCC 4.8 (`arm-eabi-4.8`, bare-metal) via QEMU on aarch64 host (or native on x86_64) — matches stock exactly (MSM8909 BoardConfig.mk uses `arm-eabi-4.8`)
-- **Build command:**
+- **Build command:** `make` (flags in `local.mk`, toolchain via `TOOLCHAIN_PREFIX`)
   ```bash
-  PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
-       ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
-       USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
-       TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi- -j1
+  make                                    # uses local.mk defaults
+  TOOLCHAIN_PREFIX=/path/to/arm-eabi- make  # override toolchain
   ```
 - **Build output:** `build-msm8909/aboot_signed.bin` (Qualcomm-format signed ELF for flashing)
 - **Size:** Rebuilt 565KB vs stock 527KB (delta from re-enabled fastboot commands)
@@ -117,33 +115,33 @@ Usage: `python3 tools/compare_functions.py`
 
 ## Build Flags
 
-| Flag | Value | Evidence |
-|------|-------|---------|
-| `EMMC_BOOT` | 1 | eMMC target, flash-path code stripped |
-| `VERIFIED_BOOT` | 1 | VB strings present, enables RPMB + secapp |
-| `ENABLE_DISPLAY` | 1 | Display/panel/splash strings present |
-| `ENABLE_VB_ATTEST` | 1 | VB attestation mode (eio state, shutdown on red) |
-| `OSVERSION_IN_BOOTIMAGE` | 1 | No dt_size in header → no QCDT path, appended DTB only |
-| `USER_BUILD_VARIANT` | true | User build, debug disabled |
-| `DISABLE_FASTBOOT_CMDS` | ~~1~~ (disabled) | Stock had only getvar/download; we re-enabled all fastboot commands |
-| `SIGNED_KERNEL` | 1 (stock only) | QPSA test cert embedded in stock (irrelevant when unlocked, not set in our build) |
+| Flag | Value | Notes |
+|------|-------|-------|
+| `EMMC_BOOT` | 1 | eMMC target (set in `local.mk`) |
+| `ENABLE_DISPLAY` | 1 | SPI ST7735S display + splash (set in `local.mk`) |
+| `OSVERSION_IN_BOOTIMAGE` | 1 | Appended DTB only, no QCDT (set in `local.mk`) |
+| `VERIFIED_BOOT` | 0 (disabled) | Stock had VB+RPMB+secapp; disabled — device is for personal dev |
+| `DISABLE_FASTBOOT_CMDS` | 0 (disabled) | Stock had only getvar/download; we re-enabled all fastboot commands |
+| `SIGNED_KERNEL` | 0 (disabled) | Stock had QPSA test certs; irrelevant when unlocked |
 
 ## Build Workflow
 
-### Toolchain Setup (x86_64 host)
-The AOSP GCC 4.8 prebuilt (`arm-eabi-4.8`) runs natively on x86_64. Point `TOOLCHAIN_PREFIX` directly at the prebuilt:
+All build flags are in `local.mk` (checked in). Only the toolchain path needs configuring.
 
 ```bash
-make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
-     ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
-     USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
-     TOOLCHAIN_PREFIX=/path/to/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/bin/arm-eabi-
+make                                              # build with local.mk defaults
+TOOLCHAIN_PREFIX=/path/to/arm-eabi- make          # override toolchain
+```
+
+### Toolchain Setup (x86_64 host)
+Point `TOOLCHAIN_PREFIX` at the AOSP GCC 4.8 prebuilt (runs natively):
+```bash
+export TOOLCHAIN_PREFIX=/path/to/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/bin/arm-eabi-
 ```
 
 ### Toolchain Setup (aarch64 host)
-The AOSP GCC 4.8 prebuilt is x86_64-only. On aarch64 hosts, run it via `qemu-x86_64` using wrapper scripts in `tools/gcc48-wrapper/` (gitignored, host-specific paths).
+The AOSP GCC 4.8 prebuilt is x86_64-only. Run it via `qemu-x86_64` using wrapper scripts in `tools/gcc48-wrapper/` (gitignored, host-specific):
 
-Generate wrappers:
 ```bash
 PREBUILT="/path/to/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8"
 mkdir -p tools/gcc48-wrapper
@@ -154,14 +152,7 @@ done
 chmod +x tools/gcc48-wrapper/*
 ```
 
-Build with wrappers:
-```bash
-PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
-     ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
-     USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
-     TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi- -j1
-```
-Note: `-j1` required because qemu emulation is slow and parallel make causes OOM.
+`local.mk` defaults to `TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi-` so just `make` works after generating wrappers. Use `-j1` with qemu (slow, parallel causes OOM).
 
 ### Build Output
 - `build-msm8909/aboot_signed.bin` — Qualcomm-format signed ELF for flashing (`fastboot flash aboot aboot_signed.bin`)

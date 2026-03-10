@@ -378,7 +378,7 @@ def main():
         description='Sign rebuilt LK ELF for MSM8909 SBL1')
     parser.add_argument('--stock',
                         default=os.path.join(repo_root,
-                                             'archive/aboot-ghidra/aboot.bin'))
+                                             'origs/aboot.bin'))
     parser.add_argument('--input',
                         default=os.path.join(repo_root,
                                              'build-msm8909/emmc_appsboot.mbn'))

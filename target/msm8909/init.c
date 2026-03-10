@@ -52,6 +52,7 @@
 #include <qpic_nand.h>
 #include <smem.h>
 #include <secapp_loader.h>
+#include <qseecom_lk_api.h>
 #include <rpmb.h>
 
 #if LONG_PRESS_POWER_ON
@@ -312,9 +313,7 @@ void target_init(void)
 {
 	uint32_t base_addr;
 	uint8_t slot;
-#if VERIFIED_BOOT
 	int ret = 0;
-#endif
 	spmi_init(PMIC_ARB_CHANNEL_NUM, PMIC_ARB_OWNER_ID);
 
 	target_keystatus();

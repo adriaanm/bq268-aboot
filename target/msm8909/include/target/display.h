@@ -38,15 +38,15 @@
 /* GPIO configuration                                                        */
 /*---------------------------------------------------------------------------*/
 static struct gpio_pin reset_gpio = {
-  "msmgpio", 25, 3, 1, 0, 1
+  "msmgpio", 2, 3, 1, 0, 1
 };
 
 static struct gpio_pin enable_gpio = {
-  "msmgpio", 97, 3, 1, 0, 1
+  "msmgpio", 22, 3, 1, 0, 1
 };
 
 static struct gpio_pin bkl_gpio = {
-  "msmgpio", 37, 3, 1, 0, 1
+  "msmgpio", 23, 3, 1, 0, 1
 };
 
 static struct gpio_pin enp_gpio = {

@@ -4,7 +4,7 @@
 
 This is a fork of the CAF LK (Little Kernel) bootloader targeting only the **BQ268 "UdoSmart"** walkie-talkie device by **udotech**. The device runs MSM8909 (Snapdragon 210) with Android 8.1 Go.
 
-The project reconstructs the stock `aboot.bin` from CAF LK sources plus ODM-specific additions (SPI display panel driver, fastboot re-enabled). **Reconstruction complete** — 951/1101 stock functions matched, remaining gaps are compiler codegen differences and nice-to-have ODM features. Verified Boot is intentionally disabled (device is for personal dev use).
+The project reconstructs the stock `aboot.bin` from CAF LK sources plus ODM-specific additions (SPI display panel driver, fastboot re-enabled). **Reconstruction complete** — 951/1101 stock functions matched, remaining gaps are compiler codegen differences and nice-to-have ODM features. **Device boots to Android home screen** with this aboot.
 
 ## Device Summary
 
@@ -24,7 +24,7 @@ The project reconstructs the stock `aboot.bin` from CAF LK sources plus ODM-spec
   TOOLCHAIN_PREFIX=/path/to/arm-eabi- make  # override toolchain
   ```
 - **Build output:** `build-msm8909/aboot_signed.bin` (Qualcomm-format signed ELF for flashing)
-- **Size:** Rebuilt 565KB vs stock 527KB (delta from re-enabled fastboot commands)
+- **Size:** Rebuilt ~594KB vs stock 527KB (delta from re-enabled fastboot commands + VB code)
 
 ## Key Files
 
@@ -120,7 +120,7 @@ Usage: `python3 tools/compare_functions.py`
 | `EMMC_BOOT` | 1 | eMMC target (set in `local.mk`) |
 | `ENABLE_DISPLAY` | 1 | SPI ST7735S display + splash (set in `local.mk`) |
 | `OSVERSION_IN_BOOTIMAGE` | 1 | Appended DTB only, no QCDT (set in `local.mk`) |
-| `VERIFIED_BOOT` | 0 (disabled) | Stock had VB+RPMB+secapp; disabled — device is for personal dev |
+| `VERIFIED_BOOT` | 1 (enabled) | Required for qseecom/RPMB/keymaster TZ init; actual verification skipped when unlocked |
 | `DISABLE_FASTBOOT_CMDS` | 0 (disabled) | Stock had only getvar/download; we re-enabled all fastboot commands |
 | `SIGNED_KERNEL` | 0 (disabled) | Stock had QPSA test certs; irrelevant when unlocked |
 
@@ -202,15 +202,41 @@ The 41 MODIFIED are all unfixable (compiler codegen differences, libgcc, openssl
 - **Fastboot re-enabled** — `DISABLE_FASTBOOT_CMDS` commented out; adds flash, erase, reboot, etc.
 - **F3/F6 key mapping** — side keys (single/double dot) mapped to recovery/fastboot boot modes
 - **F3+F6 combo** — triggers emergency download mode
+- **VB cmdline params** — hardcoded `androidboot.verifiedbootstate=orange`, `veritymode=enforcing`, `keymaster=1` in `#else` branch (since `VERIFIED_BOOT` is now 1 but device is unlocked)
 
 ### QPSA Certificates
 Stock has embedded QPSA F4 TEST CA0 certificate (~1.3KB). **Irrelevant when unlocked** — `boot_verify_image()` is skipped entirely when `device.is_unlocked == true`.
 
+## Key Lessons Learned
+
+### VERIFIED_BOOT=1 is required even on unlocked devices
+Stock had `VERIFIED_BOOT=1`. Disabling it broke the Android boot because:
+1. VB=1 gates qseecom → RPMB → keymaster TZ app initialization in `target_init()`
+2. Without keymaster TZ loaded from LK, the kernel's `keymaster@3.0-service-qti` HAL crashes
+3. Without keymaster HAL, Android's `keystore` service fails to start
+4. `system_server` crashes with NPE in `ConnectivityService.onUserStart()` → `LockdownVpnTracker.isEnabled()` → `KeyStore.contains()` because `IKeystoreService` is null
+5. Zygote restarts in a loop → boot animation hangs forever
+
+With `device.is_unlocked == true`, VB=1 only initializes the TZ infrastructure — actual boot image verification is skipped. The `send_milestone_call_to_tz()` in `target_uninit()` properly hands off TZ state to the kernel.
+
+### GPIO pin mapping (ODM vs CAF defaults)
+CAF defaults don't match the BQ268 hardware. Corrected pin assignments:
+- Reset GPIO: 2 (was 25)
+- Enable GPIO: 22 (was 97)
+- Backlight GPIO: 23 (was 37)
+- SPI DC GPIO: 3
+
+### Backlight: MPP4 in MPP_HIGH mode (no PWM)
+Stock uses PMIC MPP4 at `PM8x41_MMP4_BASE` with `mode=MPP_HIGH` (always-on). CAF default tried PWM via `MPP_DTEST1` which silently failed → black backlight.
+
 ## Remaining Gaps
 
-### 1. Off-Mode-Charge (nice-to-have)
+### 1. LK Splash Screen (black)
+The SPI display initializes but the LK splash screen is black. The kernel display works fine. Likely an issue with the framebuffer write timing or SPI frame transfer in LK.
+
+### 2. Off-Mode-Charge (nice-to-have)
 ODM patched `aboot_init()` to check `off-mode-charge` DT property. If charging and power key not pressed, shows message and powers off after 30 seconds. 2 missing strings: `If power key is not pressed:` and `Your device will poweroff in 30 seconds`.
 
-### 2. Minor String Differences
+### 3. Minor String Differences
 - `Image address should not be NULL` — aboot error check not yet added
 - `QSEEcom...boot state/keymaster version...error` — minor format differences vs stock

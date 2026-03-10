@@ -58,7 +58,7 @@ static char st7735s_cmd18[] = { 0x2C };
 #define ST7735S_PANEL_CMD_COUNT 19
 
 static struct panel_config st7735s_panel_data = {
-	"qcom,mdss_spi_st7735s_cmd", "spi", "qcom,mdss-spi-panel",
+	"qcom,mdss_spi_st7735s_cmd", "spi:0:", "qcom,mdss-spi-panel",
 	0, 0, "DISPLAY_1", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL
 };
 

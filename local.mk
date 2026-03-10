@@ -2,6 +2,7 @@ PROJECT := msm8909
 
 EMMC_BOOT := 1
 ENABLE_DISPLAY := 1
+VERIFIED_BOOT := 1
 OSVERSION_IN_BOOTIMAGE := 1
 
 # Toolchain: set TOOLCHAIN_PREFIX env var, or edit this line.

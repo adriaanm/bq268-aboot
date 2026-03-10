@@ -14,7 +14,7 @@ endif
 
 APPSBOOTHEADER: $(ABOOTMBN)
 
-STOCK_ABOOT := $(LK_TOP_DIR)/archive/aboot-ghidra/aboot.bin
+STOCK_ABOOT := $(LK_TOP_DIR)/origs/aboot.bin
 SIGNED_ABOOTMBN := aboot_signed.bin
 
 $(ABOOTMBN): $(OUTELF_STRIP)

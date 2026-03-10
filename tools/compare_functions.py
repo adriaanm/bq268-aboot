@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 
 SCRIPT_DIR = Path(__file__).parent
 REPO_ROOT = SCRIPT_DIR.parent
-DEF_ORIG = REPO_ROOT / "archive" / "aboot.bin"
+DEF_ORIG = REPO_ROOT / "origs" / "aboot.bin"
 DEF_RECOMP = REPO_ROOT / "build-msm8909" / "lk"
 DEF_SYMBOLS = REPO_ROOT / "decompiled_v2" / "stock_symbol_table_gcc48.json"
 DEF_FUNCS = REPO_ROOT / "archive" / "decompiled_aboot_src" / "functions.json"

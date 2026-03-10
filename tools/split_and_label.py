@@ -27,7 +27,7 @@ ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
 CORRELATION = os.path.join(REPO_ROOT, "decompiled_v2/correlation.json")
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
 OUTPUT_DIR = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/split")
-ABOOT_BIN = os.path.join(REPO_ROOT, "archive/aboot.bin")
+ABOOT_BIN = os.path.join(REPO_ROOT, "origs/aboot.bin")
 
 def parse_functions_from_c(filepath):
     """Parse the monolithic C file into individual function bodies."""

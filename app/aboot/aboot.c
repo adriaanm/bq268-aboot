@@ -191,6 +191,11 @@ static const char *baseband_dsda2   = " androidboot.baseband=dsda2";
 static const char *baseband_sglte2  = " androidboot.baseband=sglte2";
 static const char *warmboot_cmdline = " qpnp-power-on.warm_boot=1";
 static const char *baseband_apq_nowgr   = " androidboot.baseband=baseband_apq_nowgr";
+/* BQ268: device is always unlocked, hardcode VB state to match stock */
+static const char *vb_orange = " androidboot.verifiedbootstate=orange";
+static const char *vb_verity = " androidboot.veritymode=enforcing";
+static const char *vb_keymaster = " androidboot.keymaster=1";
+
 static const char *androidboot_slot_suffix = " androidboot.slot_suffix=";
 static const char *skip_ramfs = " skip_initramfs";
 static const char *sys_path_cmdline = " rootwait ro init=/init";
@@ -489,6 +494,11 @@ unsigned char *update_cmdline(const char * cmdline)
 		cmdline_len += strlen(verity_mode) + strlen(vbvm[device.verity_mode].name);
 		cmdline_len += strlen(keymaster_v1);
 	}
+#else
+	/* BQ268: always report unlocked VB state to match stock cmdline */
+	cmdline_len += strlen(vb_orange);
+	cmdline_len += strlen(vb_verity);
+	cmdline_len += strlen(vb_keymaster);
 #endif
 
 	if (boot_into_recovery && gpt_exists)
@@ -693,6 +703,19 @@ unsigned char *update_cmdline(const char * cmdline)
 			if(have_cmdline) --dst;
 			while ((*dst++ = *src++));
 		}
+#else
+		/* BQ268: hardcode unlocked VB state to match stock cmdline */
+		src = vb_orange;
+		if(have_cmdline) --dst;
+		have_cmdline = 1;
+		while ((*dst++ = *src++));
+		src = vb_verity;
+		if(have_cmdline) --dst;
+		while ((*dst++ = *src++));
+		src = vb_keymaster;
+		if(have_cmdline) --dst;
+		while ((*dst++ = *src++));
+
 #endif
 		src = usb_sn_cmdline;
 		if (have_cmdline) --dst;

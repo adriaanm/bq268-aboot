@@ -190,6 +190,7 @@ int mdss_spi_on(struct msm_panel_info *pinfo, struct fbcon_config *fb)
 	int ret = 0;
 
 	buf_size =  fb->width * fb->height * (fb->bpp / 8);
+
 	ret = mdss_spi_write_frame(fb->base, buf_size);
 	if (ret)
 		dprintf(CRITICAL, "Send SPI frame data to panel failed\n");

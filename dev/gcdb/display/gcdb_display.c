@@ -609,6 +609,7 @@ int gcdb_display_init(const char *panel_name, uint32_t rev, void *base)
 		panel.panel_info.yres = panelstruct.panelres->panel_height;
 		panel.panel_info.bpp = panelstruct.color->color_format;
 		panel.power_func = mdss_spi_panel_power;
+		panel.bl_func = mdss_dsi_bl_enable;
 		panel.fb.width = panel.panel_info.xres;
 		panel.fb.height = panel.panel_info.yres;
 		panel.fb.stride = panel.panel_info.xres;

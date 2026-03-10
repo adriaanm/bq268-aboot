@@ -195,56 +195,28 @@ static uint32_t dsi_pll_enable_seq_8909(uint32_t pll_base)
 int target_backlight_ctrl(struct backlight *bl, uint8_t enable)
 {
 	uint32_t hw_id = board_hardware_id();
-	uint32_t platform = board_platform_id();
-	uint32_t platform_subtype = board_hardware_subtype();
-	uint32_t backlight_gpio_pin_id;
+	struct pm8x41_mpp mpp;
 
 	if (bl->bl_interface_type == BL_DCS)
 		return 0;
 
-	if (!((HW_PLATFORM_SUBTYPE_8909_PM660 == platform_subtype) &&
-		(MSM8909W == platform) &&
-		(HW_PLATFORM_MTP == hw_id))) {
-		struct pm8x41_mpp mpp;
-		struct board_pmic_data pmic_info;
-		int rc;
+	mpp.base = PM8x41_MMP4_BASE;
+	mpp.vin = MPP_VIN0;
+	mpp.mode = MPP_HIGH;
 
-		board_pmic_info(&pmic_info, 1);
-		if (pmic_info.pmic_version == PM8916_VER)
-			mpp.base = PM8x41_MMP4_BASE;
-		else
-			mpp.base = PM8x41_MMP2_BASE;
-
-		mpp.vin = MPP_VIN0;
-		if (enable) {
-			pm_pwm_enable(false);
-			rc = pm_pwm_config(PWM_DUTY_US, PWM_PERIOD_US);
-			if (rc < 0)
-				mpp.mode = MPP_HIGH;
-			else {
-				mpp.mode = MPP_DTEST1;
-				pm_pwm_enable(true);
-			}
-			pm8x41_config_output_mpp(&mpp);
-			pm8x41_enable_mpp(&mpp, MPP_ENABLE);
-		} else {
-			pm_pwm_enable(false);
-			pm8x41_enable_mpp(&mpp, MPP_DISABLE);
-		}
-		mdelay(20);
-	}
 	if (enable) {
-		backlight_gpio_pin_id = bkl_gpio.pin_id;
-#if DSI2DPI_TC358762
-		if ((HW_PLATFORM_SUBTYPE_LR3001 == platform_subtype) &&
-			(HW_PLATFORM_MTP == hw_id)) {
-			backlight_gpio_pin_id = 15;
+		pm8x41_config_output_mpp(&mpp);
+		pm8x41_enable_mpp(&mpp, MPP_ENABLE);
+		mdelay(20);
+		if (hw_id == HW_PLATFORM_MTP || hw_id == HW_PLATFORM_QRD) {
+			gpio_tlmm_config(bkl_gpio.pin_id, 0,
+				bkl_gpio.pin_direction, bkl_gpio.pin_pull,
+				bkl_gpio.pin_strength, bkl_gpio.pin_state);
+			gpio_set(bkl_gpio.pin_id, 2);
 		}
-#endif
-		gpio_tlmm_config(backlight_gpio_pin_id, 0,
-			bkl_gpio.pin_direction, bkl_gpio.pin_pull,
-			bkl_gpio.pin_strength, bkl_gpio.pin_state);
-		gpio_set(backlight_gpio_pin_id, 2);
+	} else {
+		pm8x41_enable_mpp(&mpp, MPP_DISABLE);
+		mdelay(20);
 	}
 
 	return 0;

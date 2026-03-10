@@ -17,13 +17,13 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
 ## Source Tag & Build
 
 - **CAF tag:** `LA.UM.6.6.c25-01000-89xx.0`
-- **Toolchain:** GCC 4.8 (`arm-eabi-4.8`, bare-metal) — matches stock exactly (MSM8909 BoardConfig.mk uses `arm-eabi-4.8`). Native on x86_64, via QEMU on aarch64.
-- **Build command:** (see Build Workflow section for full setup)
+- **Toolchain:** GCC 4.8 (`arm-eabi-4.8`, bare-metal) via QEMU on aarch64 host (or native on x86_64) — matches stock exactly (MSM8909 BoardConfig.mk uses `arm-eabi-4.8`)
+- **Build command:**
   ```bash
-  make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
+  PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
        ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
        USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
-       TOOLCHAIN_PREFIX=/path/to/arm-eabi-4.8/bin/arm-eabi-
+       TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi- -j1
   ```
 - **Build output:** `build-msm8909/aboot_signed.bin` (Qualcomm-format signed ELF for flashing)
 - **Size:** Rebuilt 565KB vs stock 527KB (delta from re-enabled fastboot commands)

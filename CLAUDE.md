@@ -17,15 +17,15 @@ This project reverse-engineers and reconstructs the stock `aboot.bin` (LK bootlo
 ## Source Tag & Build
 
 - **CAF tag:** `LA.UM.6.6.c25-01000-89xx.0`
-- **Toolchain:** GCC 4.8 (`arm-eabi-4.8`, bare-metal) via QEMU on aarch64 host — matches stock exactly (MSM8909 BoardConfig.mk uses `arm-eabi-4.8`)
-- **Build command:**
+- **Toolchain:** GCC 4.8 (`arm-eabi-4.8`, bare-metal) — matches stock exactly (MSM8909 BoardConfig.mk uses `arm-eabi-4.8`). Native on x86_64, via QEMU on aarch64.
+- **Build command:** (see Build Workflow section for full setup)
   ```bash
-  PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
+  make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
        ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
        USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
-       TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi- -j1
+       TOOLCHAIN_PREFIX=/path/to/arm-eabi-4.8/bin/arm-eabi-
   ```
-- **Build output:** `build-msm8909/lk` (ELF with symbols)
+- **Build output:** `build-msm8909/aboot_signed.bin` (Qualcomm-format signed ELF for flashing)
 - **Size:** Rebuilt 565KB vs stock 527KB (delta from re-enabled fastboot commands)
 
 ## Key Files
@@ -130,8 +130,18 @@ Usage: `python3 tools/compare_functions.py`
 
 ## Build Workflow
 
+### Toolchain Setup (x86_64 host)
+The AOSP GCC 4.8 prebuilt (`arm-eabi-4.8`) runs natively on x86_64. Point `TOOLCHAIN_PREFIX` directly at the prebuilt:
+
+```bash
+make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
+     ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
+     USER_BUILD_VARIANT=true TARGET_BUILD_VARIANT=user \
+     TOOLCHAIN_PREFIX=/path/to/prebuilts/gcc/linux-x86/arm/arm-eabi-4.8/bin/arm-eabi-
+```
+
 ### Toolchain Setup (aarch64 host)
-The AOSP GCC 4.8 prebuilt (`arm-eabi-4.8`) is x86_64-only. On aarch64 hosts, we run it via `qemu-x86_64` using wrapper scripts in `tools/gcc48-wrapper/` (gitignored, host-specific paths).
+The AOSP GCC 4.8 prebuilt is x86_64-only. On aarch64 hosts, run it via `qemu-x86_64` using wrapper scripts in `tools/gcc48-wrapper/` (gitignored, host-specific paths).
 
 Generate wrappers:
 ```bash
@@ -144,7 +154,7 @@ done
 chmod +x tools/gcc48-wrapper/*
 ```
 
-### Build
+Build with wrappers:
 ```bash
 PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
      ENABLE_DISPLAY=1 ENABLE_VB_ATTEST=1 OSVERSION_IN_BOOTIMAGE=1 \
@@ -154,6 +164,8 @@ PATH="tools/gcc48-wrapper:$PATH" make msm8909 EMMC_BOOT=1 VERIFIED_BOOT=1 \
 Note: `-j1` required because qemu emulation is slow and parallel make causes OOM.
 
 ### Build Output
+- `build-msm8909/aboot_signed.bin` — Qualcomm-format signed ELF for flashing (`fastboot flash aboot aboot_signed.bin`)
+- `build-msm8909/emmc_appsboot.mbn` — raw stripped ELF (intermediate, for debugging)
 - `build-msm8909/lk` — unstripped ELF with debug symbols (for nm, addr2line, objdump)
 - `build-msm8909/lk.bin` — raw binary
 

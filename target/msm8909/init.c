@@ -221,13 +221,16 @@ int target_volume_up()
 	gpio_set(TLMM_VOL_UP_BTN_GPIO, 2);
 }
 
-/* Return 1 if vol_down pressed */
+/* Stock configures GPIO 90 but always returns 0 — key detection
+ * is handled via pm8x41_resin_status() and the F3/F6 GPIO checks
+ * in target_keystatus() instead. */
 uint32_t target_volume_down()
 {
 	gpio_tlmm_config(TLMM_VOL_DOWN_BTN_GPIO, 0, GPIO_INPUT, GPIO_PULL_UP,
 			GPIO_2MA, GPIO_ENABLE);
 	thread_sleep(10);
-	return gpio_status(TLMM_VOL_DOWN_BTN_GPIO);
+	gpio_status(TLMM_VOL_DOWN_BTN_GPIO);
+	return 0;
 }
 
 static void target_keystatus()

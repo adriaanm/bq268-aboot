@@ -603,7 +603,11 @@ int gcdb_display_init(const char *panel_name, uint32_t rev, void *base)
 		panel.bl_func = mdss_edp_bl_enable;
                 panel.fb.format = FB_FORMAT_RGB888;
 	} else if (pan_type == PANEL_TYPE_SPI) {
+		panel.panel_info.type = SPI_PANEL;
 		panel.panel_info.dest = DISPLAY_1;
+		panel.panel_info.xres = panelstruct.panelres->panel_width;
+		panel.panel_info.yres = panelstruct.panelres->panel_height;
+		panel.panel_info.bpp = panelstruct.color->color_format;
 		panel.power_func = mdss_spi_panel_power;
 		panel.fb.width = panel.panel_info.xres;
 		panel.fb.height = panel.panel_info.yres;

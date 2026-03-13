@@ -113,6 +113,22 @@ extern unsigned disp_diag_spi_ioc;
 extern unsigned disp_diag_qup_base;
 extern int disp_diag_bl_enable;
 extern int disp_diag_hw_id;
+extern unsigned dtb_diag_dtb_count;
+extern unsigned dtb_diag_entry_count;
+extern unsigned dtb_diag_match_count;
+extern unsigned dtb_diag_dtb_ker_sz;
+extern unsigned dtb_diag_dtb_offset;
+extern unsigned dtb_diag_fdt_magic;
+extern unsigned dtb_diag_last_plat;
+extern unsigned dtb_diag_last_var;
+extern unsigned dtb_diag_last_sub;
+extern unsigned dtb_diag_last_soc;
+extern unsigned dtb_diag_board_plat;
+extern unsigned dtb_diag_board_hwid;
+extern unsigned dtb_diag_board_sub;
+extern unsigned dtb_diag_board_soc;
+extern unsigned dtb_diag_board_target;
+extern unsigned dtb_diag_board_hlos;
 extern int get_target_boot_params(const char *cmdline, const char *part,
 				  char **buf);
 
@@ -266,6 +282,21 @@ static device_info device = {DEVICE_MAGIC, 0, 0, 0, 0, {0}, {0},{0}, 1};
 static bool is_allow_unlock = 0;
 
 static char frp_ptns[2][8] = {"config","frp"};
+
+/* DTB diagnostic getvar buffers — refreshed after each fastboot boot attempt */
+static char dtb_match_buf[MAX_RSP_SIZE];
+static char dtb_last_buf[MAX_RSP_SIZE];
+static char dtb_scan_buf[MAX_RSP_SIZE];
+
+static void dtb_diag_refresh(void)
+{
+	snprintf(dtb_match_buf, MAX_RSP_SIZE, "dtbs=%u entries=%u matched=%u",
+		dtb_diag_dtb_count, dtb_diag_entry_count, dtb_diag_match_count);
+	snprintf(dtb_last_buf, MAX_RSP_SIZE, "plat=0x%x var=0x%x sub=0x%x soc=0x%x",
+		dtb_diag_last_plat, dtb_diag_last_var, dtb_diag_last_sub, dtb_diag_last_soc);
+	snprintf(dtb_scan_buf, MAX_RSP_SIZE, "ker_sz=0x%x off=0x%x magic=0x%x",
+		dtb_diag_dtb_ker_sz, dtb_diag_dtb_offset, dtb_diag_fdt_magic);
+}
 
 static const char *critical_flash_allowed_ptn[] = {
 	"aboot",
@@ -2820,6 +2851,7 @@ void cmd_boot(const char *arg, void *data, unsigned sz)
 					hdr->kernel_size, dtb_offset,
 					(void *)hdr->tags_addr);
 		if (!dtb) {
+			dtb_diag_refresh();
 			fastboot_fail("dtb not found");
 			goto boot_failed;
 		}
@@ -4419,6 +4451,26 @@ void aboot_fastboot_register_commands(void)
 			disp_diag_qup_base);
 		fastboot_publish("disp-qup-base", disp_qup);
 	}
+	/* DTB match diagnostics — board identity (populated at init from SMEM) */
+	static char dtb_board[MAX_RSP_SIZE];
+	snprintf(dtb_board, MAX_RSP_SIZE, "plat=0x%x hw=%u sub=%u soc=0x%x",
+		board_platform_id(), board_hardware_id(), board_hardware_subtype(),
+		board_soc_version());
+	fastboot_publish("dtb-board", dtb_board);
+	static char dtb_board2[MAX_RSP_SIZE];
+	snprintf(dtb_board2, MAX_RSP_SIZE, "tgt=0x%x hlos=0x%x pmic=0x%x/0x%x/0x%x/0x%x",
+		board_target_id(), target_get_hlos_subtype(),
+		board_pmic_target(0), board_pmic_target(1),
+		board_pmic_target(2), board_pmic_target(3));
+	fastboot_publish("dtb-board2", dtb_board2);
+	/* DTB match diagnostics — refreshed after each fastboot boot attempt */
+	snprintf(dtb_match_buf, MAX_RSP_SIZE, "not-yet-run");
+	fastboot_publish("dtb-match", dtb_match_buf);
+	snprintf(dtb_last_buf, MAX_RSP_SIZE, "not-yet-run");
+	fastboot_publish("dtb-last", dtb_last_buf);
+	snprintf(dtb_scan_buf, MAX_RSP_SIZE, "not-yet-run");
+	fastboot_publish("dtb-scan", dtb_scan_buf);
+
 	smem_get_hw_platform_name((unsigned char *) hw_platform_buf, sizeof(hw_platform_buf));
 	snprintf(get_variant, MAX_RSP_SIZE, "%s %s", hw_platform_buf,
 		target_is_emmc_boot()? "eMMC":"UFS");

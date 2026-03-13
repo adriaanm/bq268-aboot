@@ -239,7 +239,7 @@ def simulate_dt_match(fdt_data, board_info=None):
 def check_dt_match_feasibility(dtb_info):
     """
     Check if a DTB's IDs look reasonable for this device.
-    BQ268 = msm8909 (0xf5), MTP (hw_platform=8), subtype=2.
+    BQ268 = msm8909 (0xf5), MTP (hw_platform=8), subtype=0.
     """
     warnings = []
 
@@ -260,6 +260,27 @@ def check_dt_match_feasibility(dtb_info):
         # BQ268 is MTP (8)
         if 8 not in hw_platforms:
             warnings.append(f"No MTP (8) hw_platform in board-id (got {hw_platforms})")
+
+        # Check platform_subtype — BQ268 board_hardware_subtype() returns 2.
+        # platform_dt_absolute_match() requires exact match on subtype.
+        # For V2/V3 DTBs: if platform_subtype field (2nd word) is 0, LK falls back
+        # to variant_id >> 24. Either way, the effective subtype must be 2.
+        BQ268_SUBTYPE = 0
+        found_subtype_match = False
+        for i in range(0, len(dtb_info["board_ids"]), 2):
+            variant_id = dtb_info["board_ids"][i]
+            platform_subtype = dtb_info["board_ids"][i + 1] if i + 1 < len(dtb_info["board_ids"]) else 0
+            # LK logic: if platform_subtype == 0, use variant_id >> 24
+            effective_subtype = platform_subtype if platform_subtype != 0 else (variant_id >> 24)
+            effective_subtype &= 0xff
+            if effective_subtype == BQ268_SUBTYPE:
+                found_subtype_match = True
+                break
+        if not found_subtype_match:
+            warnings.append(
+                f"board-id subtype mismatch: device expects {BQ268_SUBTYPE}, "
+                f"DTB has effective subtype {effective_subtype} "
+                f"(qcom,board-id 2nd word must be 0x{BQ268_SUBTYPE:x}, or encode subtype in variant_id bits 31:24)")
 
     return warnings
 
@@ -704,10 +725,13 @@ def check_boot_img(path):
                     pairs = [f"0x{dtb['pmic_ids'][j]:08x}" for j in range(min(8, len(dtb['pmic_ids'])))]
                     info(f"    qcom,pmic-id: {' '.join(pairs)}")
 
-                # Check feasibility
+                # Check feasibility against BQ268 board identity
                 warnings = check_dt_match_feasibility(dtb)
                 for w in warnings:
-                    warn(f"    {w}")
+                    if "subtype mismatch" in w:
+                        fail(f"    {w}")
+                    else:
+                        warn(f"    {w}")
         else:
             fail("NO appended DTB found in kernel image!\n"
                  "         aboot will print: 'ERROR: Appended Device Tree Blob not found'\n"
@@ -788,10 +812,9 @@ def check_boot_img(path):
             print("  WARNING: But no appended DTBs found — boot WILL fail")
         else:
             print("  If the kernel still doesn't boot, the issue is likely:")
-            print("    1. DTB board-id mismatch (platform_dt_absolute_match fails)")
-            print("    2. Kernel panic early in boot (before console init)")
-            print("    3. update_device_tree fails (DTB too small for fdt_open_into + pad)")
-            print("    4. Wrong kernel config for msm8909 hardware")
+            print("    1. Kernel panic early in boot (before console init)")
+            print("    2. update_device_tree fails (DTB too small for fdt_open_into + pad)")
+            print("    3. Wrong kernel config for msm8909 hardware")
     else:
         print("  Some checks FAILED — see above for details")
 

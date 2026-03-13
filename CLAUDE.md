@@ -106,12 +106,123 @@ Usage: `python3 tools/compare_functions.py`
 8. `update_device_tree()` — patch DTB with cmdline, initrd addresses, memory info
 9. Disable caches/MMU, jump to kernel
 
-## Critical Boot Image Notes
+## Boot Image Requirements
 
-- **DTB must be appended to kernel** (`cat zImage dtb > zImage-dtb`), NOT in a separate `--dt` section
-- Header `kernel_addr`, `ramdisk_addr`, `tags_addr` are all **overridden** — values in boot.img have no effect
-- `fastboot boot` was not supported in stock (command not registered); **re-enabled in our build**
-- Max kernel size before tags collision: ~33MB (`0x82100000 - 0x80008000`)
+### Building a valid boot.img
+
+```bash
+# 1. Append DTB to kernel (REQUIRED — aboot ignores --dt section entirely)
+cat zImage msm8909-bq268.dtb > zImage-dtb
+
+# 2. Create boot.img
+mkbootimg \
+  --kernel zImage-dtb \
+  --ramdisk ramdisk.img \
+  --pagesize 2048 \
+  --base 0x80000000 \
+  --cmdline "console=ttyMSM0,115200n8" \
+  -o boot.img
+
+# 3. Test without flashing
+fastboot boot boot.img
+
+# 4. Or flash permanently
+fastboot flash boot boot.img
+```
+
+Note: `--base`, `--kernel_offset`, `--ramdisk_offset`, `--tags_offset` values in the header are **all ignored** — aboot forces hardcoded addresses regardless.
+
+### Kernel requirements
+
+| Requirement | Value | Notes |
+|-------------|-------|-------|
+| Architecture | **ARM32 only** | zImage format; ARM64 magic at kernel+0x38 selects wrong load address (0x80000) |
+| Format | Raw zImage, gzip, or UNCOMPRESSED_IMG | zImage magic 0x016f2818 at offset 0x24 |
+| Max size | **33 MB** | `tags_addr - kernel_addr` = 0x82100000 - 0x80008000 |
+| DTB location | **Appended after zImage** | `cat zImage dtb > zImage-dtb` |
+| Load address | 0x80008000 (forced) | Header value ignored |
+
+### DTB requirements (critical — most common boot failure cause)
+
+The DTB **must** be appended directly after the zImage binary. Aboot scans the kernel image for FDT magic bytes (`0xd00dfeed`) starting at the zImage end offset (read from zImage header at +0x2C). QCDT (Qualcomm Device Tree Table) is **not supported** — the QCDT magic `0x54444351` is absent from the binary.
+
+The DTB **must** contain Qualcomm board-matching properties in the root node:
+
+```dts
+/ {
+    /* Required — aboot matches against these */
+    qcom,msm-id = <245 0>;     /* 245 = MSM8909, 0 = soc_rev */
+    qcom,board-id = <8 0>;     /* 8 = HW_PLATFORM_MTP, 0 = subtype */
+
+    /* Optional — checked if present */
+    qcom,pmic-id = <...>;      /* PMIC model/rev matching */
+};
+```
+
+**Matching algorithm** (`platform_dt_absolute_match`):
+1. `msm-id` lower 16 bits must equal `board_platform_id() & 0xFFFF` (245 for MSM8909)
+2. `board-id` bits [7:0] must equal `board_hardware_id()` (8 = MTP)
+3. `board-id` subtype bits must equal `board_hardware_subtype()`
+4. `soc_rev` must be ≤ device's `board_soc_version()`
+5. If multiple DTBs match, best match wins (closest soc_rev, variant, PMIC)
+
+**If no DTB matches:** boot fails with `"ERROR: Appended Device Tree Blob not found"`.
+
+**After matching**, aboot patches the DTB in-place (`update_device_tree`):
+- `/memory` — updated with actual DDR size
+- `/chosen/bootargs` — kernel cmdline appended
+- `/chosen/linux,initrd-start` and `linux,initrd-end` — ramdisk location
+
+### Ramdisk requirements
+
+| Requirement | Value |
+|-------------|-------|
+| Format | gzip-compressed cpio (standard Android/Linux initramfs) |
+| Max size | ~13 MB before DDR end collision |
+| Load address | 0x82300000 (forced) |
+
+### Memory layout (all addresses forced by aboot)
+
+```
+0x80000000  DDR start
+0x80008000  kernel load address (forced)
+  ... kernel (max ~33 MB) ...
+0x82100000  tags/DTB address (forced, max ~2 MB DTB)
+0x82300000  ramdisk address (forced)
+  ... ramdisk ...
+0x8F600000  aboot load address (MEMBASE)
+0x8F700000  aboot end (MEMBASE + 1MB)
+0x90100000  scratch buffer (boot.img loaded here from eMMC)
+  ... scratch (max ~250 MB boot.img) ...
+```
+
+### Header validation checks (in order)
+
+1. **Magic** — first 8 bytes must be `"ANDROID!"`
+2. **Page size** — must be ≤ 4096; default 2048 if header says 0
+3. **Integer overflow** — `kernel_size + ramdisk_size + second_size + page_size` must not overflow uint32
+4. **Scratch fit** — total image must fit in ~250 MB scratch buffer
+5. **Aboot overlap** — image in scratch [0x90100000, +size) must not overlap aboot [0x8F600000, 0x8F700000)
+6. **Kernel DDR bounds** — kernel at 0x80008000 + kernel_size must stay within DDR
+7. **Ramdisk DDR bounds** — ramdisk at 0x82300000 + ramdisk_size must stay within DDR
+8. **Region overlap** — kernel must not collide with tags (0x82100000) or ramdisk (0x82300000)
+9. **Appended DTB** — `dev_tree_appended()` must find a matching DTB (see above)
+10. **DTB resize** — DTB + 1024 bytes padding must fit at tags_addr
+
+### Validation tool
+
+`tools/check_bootimg.py` simulates all validation checks against a boot.img file:
+```bash
+python3 tools/check_bootimg.py boot.img
+```
+
+### fastboot boot
+
+`fastboot boot` is re-enabled in this build (stock had `DISABLE_FASTBOOT_CMDS` which removed it). Allows testing kernels without flashing:
+```bash
+fastboot boot boot.img    # boots once, doesn't flash
+fastboot continue         # exits fastboot, boots normally from eMMC
+```
 
 ## Build Flags
 

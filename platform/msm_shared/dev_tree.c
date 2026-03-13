@@ -108,6 +108,26 @@ int fdt_check_header_ext(const void *fdt)
 	return 0;
 }
 
+/* DTB match diagnostics — exposed via fastboot getvar */
+unsigned dtb_diag_dtb_count;     /* number of appended DTBs found */
+unsigned dtb_diag_entry_count;   /* number of dt_entry combos tried */
+unsigned dtb_diag_match_count;   /* number that passed platform_dt_absolute_match */
+unsigned dtb_diag_dtb_ker_sz;    /* kernel_size passed to dev_tree_appended */
+unsigned dtb_diag_dtb_offset;    /* app_dtb_offset used */
+unsigned dtb_diag_fdt_magic;     /* first 4 bytes at dtb location */
+/* Last failed match: DTB values */
+unsigned dtb_diag_last_plat;     /* platform_id from DTB */
+unsigned dtb_diag_last_var;      /* variant_id from DTB */
+unsigned dtb_diag_last_sub;      /* board_hw_subtype from DTB */
+unsigned dtb_diag_last_soc;      /* soc_rev from DTB */
+/* Board values for comparison */
+unsigned dtb_diag_board_plat;
+unsigned dtb_diag_board_hwid;
+unsigned dtb_diag_board_sub;
+unsigned dtb_diag_board_soc;
+unsigned dtb_diag_board_target;
+unsigned dtb_diag_board_hlos;
+
 /* Returns soc version if platform id and hardware id matches
    otherwise return 0xFFFFFFFF */
 #define INVALID_SOC_REV_ID 0XFFFFFFFF
@@ -484,15 +504,43 @@ void *dev_tree_appended(void *kernel, uint32_t kernel_size, uint32_t dtb_offset,
 	}
 	list_initialize(&dt_entry_queue->node);
 
+	/* Reset diagnostics */
+	dtb_diag_dtb_count = 0;
+	dtb_diag_entry_count = 0;
+	dtb_diag_match_count = 0;
+	dtb_diag_dtb_ker_sz = kernel_size;
+
+	/* Snapshot board identity for getvar */
+	dtb_diag_board_plat = board_platform_id();
+	dtb_diag_board_hwid = board_hardware_id();
+	dtb_diag_board_sub = board_hardware_subtype();
+	dtb_diag_board_soc = board_soc_version();
+	dtb_diag_board_target = board_target_id();
+	dtb_diag_board_hlos = target_get_hlos_subtype();
+
 	if (dtb_offset)
 		app_dtb_offset = dtb_offset;
 	else
 		memcpy((void*) &app_dtb_offset, (void*) (kernel + DTB_OFFSET), sizeof(uint32_t));
 
+	dtb_diag_dtb_offset = app_dtb_offset;
+
 	if (((uintptr_t)kernel + (uintptr_t)app_dtb_offset) < (uintptr_t)kernel) {
+		dprintf(CRITICAL, "DTB: offset overflow kernel=%p offset=0x%x\n",
+			kernel, app_dtb_offset);
 		return NULL;
 	}
 	dtb = (void *)((uintptr_t)kernel + app_dtb_offset);
+
+	/* Capture FDT magic at DTB location for diagnostics (convert to host order) */
+	if ((uintptr_t)dtb + 4 <= (uintptr_t)kernel_end) {
+		uint32_t raw;
+		memcpy(&raw, dtb, 4);
+		dtb_diag_fdt_magic = fdt32_to_cpu(raw);
+	}
+
+	dprintf(CRITICAL, "DTB: kernel=%p size=0x%x offset=0x%x dtb=%p end=%p\n",
+		kernel, kernel_size, app_dtb_offset, dtb, (void *)kernel_end);
 
 	while (((uintptr_t)dtb + sizeof(struct fdt_header)) < (uintptr_t)kernel_end) {
 		struct fdt_header dtb_hdr;
@@ -507,12 +555,19 @@ void *dev_tree_appended(void *kernel, uint32_t kernel_size, uint32_t dtb_offset,
 			((uintptr_t)dtb + (uintptr_t)fdt_totalsize((const void *)&dtb_hdr) > (uintptr_t)kernel_end))
 			break;
 		dtb_size = fdt_totalsize(&dtb_hdr);
+		dtb_diag_dtb_count++;
+
+		dprintf(CRITICAL, "DTB: found #%u at %p size=%u\n",
+			dtb_diag_dtb_count, dtb, dtb_size);
 
 		dev_tree_compatible(dtb, dtb_size, dt_entry_queue);
 
 		/* goto the next device tree if any */
 		dtb += dtb_size;
 	}
+
+	dprintf(CRITICAL, "DTB: found %u DTB(s), %u entries, %u matched\n",
+		dtb_diag_dtb_count, dtb_diag_entry_count, dtb_diag_match_count);
 
 	best_match_dt_entry = platform_dt_match_best(dt_entry_queue);
 	if (best_match_dt_entry){
@@ -550,7 +605,7 @@ void *dev_tree_appended(void *kernel, uint32_t kernel_size, uint32_t dtb_offset,
 
 	dprintf(CRITICAL, "DTB offset is incorrect, kernel image does not have appended DTB\n");
 
-	dprintf(INFO, "Device info 0x%08x/%08x/0x%08x/%u, pmic 0x%0x/0x%x/0x%x/0x%0x\n",
+	dprintf(CRITICAL, "Device info 0x%08x/%08x/0x%08x/%u, pmic 0x%0x/0x%x/0x%x/0x%0x\n",
 			board_platform_id(), board_soc_version(),
 			board_target_id(), board_hardware_subtype(),
 			board_pmic_target(0), board_pmic_target(1),
@@ -614,11 +669,32 @@ static int platform_dt_absolute_match(struct dt_entry *cur_dt_entry, struct dt_e
 	/* Determine the bits 10:8 to check the DT with the DDR Size */
 	cur_dt_hlos_ddr = (cur_dt_entry->board_hw_subtype & 0x700);
 
+	dtb_diag_entry_count++;
+
+	/* Save last DTB entry values for diagnostics */
+	dtb_diag_last_plat = cur_dt_entry->platform_id;
+	dtb_diag_last_var = cur_dt_entry->variant_id;
+	dtb_diag_last_sub = cur_dt_entry->board_hw_subtype;
+	dtb_diag_last_soc = cur_dt_entry->soc_rev;
+
 	/* 1. must match the msm_id, platform_hw_id, platform_subtype and DDR size
 	*  soc, board major/minor, pmic major/minor must less than board info
 	*  2. find the matched DTB then return 1
 	*  3. otherwise return 0
 	*/
+	dprintf(CRITICAL, "DTB match: msm=%u/%u hw=%u/%u sub=%u/%u ddr=0x%x/0x%x soc=0x%x/0x%x var=0x%x/0x%x\n",
+		cur_dt_msm_id, (board_platform_id() & 0x0000ffff),
+		cur_dt_hw_platform, board_hardware_id(),
+		cur_dt_hw_subtype, board_hardware_subtype(),
+		cur_dt_hlos_ddr, (target_get_hlos_subtype() & 0x700),
+		cur_dt_entry->soc_rev, board_soc_version(),
+		(cur_dt_entry->variant_id & 0x00ffff00), (board_target_id() & 0x00ffff00));
+	dprintf(CRITICAL, "DTB pmic: 0x%x/0x%x 0x%x/0x%x 0x%x/0x%x 0x%x/0x%x\n",
+		(cur_dt_entry->pmic_rev[0] & 0x00ffff00), (board_pmic_target(0) & 0x00ffff00),
+		(cur_dt_entry->pmic_rev[1] & 0x00ffff00), (board_pmic_target(1) & 0x00ffff00),
+		(cur_dt_entry->pmic_rev[2] & 0x00ffff00), (board_pmic_target(2) & 0x00ffff00),
+		(cur_dt_entry->pmic_rev[3] & 0x00ffff00), (board_pmic_target(3) & 0x00ffff00));
+
 	if((cur_dt_msm_id == (board_platform_id() & 0x0000ffff)) &&
 		(cur_dt_hw_platform == board_hardware_id()) &&
 		(cur_dt_hw_subtype == board_hardware_subtype()) &&
@@ -630,19 +706,19 @@ static int platform_dt_absolute_match(struct dt_entry *cur_dt_entry, struct dt_e
 		((cur_dt_entry->pmic_rev[2] & 0x00ffff00) <= (board_pmic_target(2) & 0x00ffff00)) &&
 		((cur_dt_entry->pmic_rev[3] & 0x00ffff00) <= (board_pmic_target(3) & 0x00ffff00))) {
 
+		dtb_diag_match_count++;
+
 		dt_node_tmp = dt_entry_list_init();
 		memcpy((char*)dt_node_tmp->dt_entry_m,(char*)cur_dt_entry, sizeof(struct dt_entry));
 
-		dprintf(SPEW, "Add DTB entry %u/%08x/0x%08x/%x/%x/%x/%x/%x/%x/%x\n",
-			dt_node_tmp->dt_entry_m->platform_id, dt_node_tmp->dt_entry_m->variant_id,
-			dt_node_tmp->dt_entry_m->board_hw_subtype, dt_node_tmp->dt_entry_m->soc_rev,
-			dt_node_tmp->dt_entry_m->pmic_rev[0], dt_node_tmp->dt_entry_m->pmic_rev[1],
-			dt_node_tmp->dt_entry_m->pmic_rev[2], dt_node_tmp->dt_entry_m->pmic_rev[3],
-			dt_node_tmp->dt_entry_m->offset, dt_node_tmp->dt_entry_m->size);
+		dprintf(CRITICAL, "DTB MATCH OK: %u/%08x/0x%08x/%x\n",
+			cur_dt_entry->platform_id, cur_dt_entry->variant_id,
+			cur_dt_entry->board_hw_subtype, cur_dt_entry->soc_rev);
 
 		insert_dt_entry_in_queue(dt_list, dt_node_tmp);
 		return 1;
 	}
+	dprintf(CRITICAL, "DTB MATCH FAIL\n");
 	return 0;
 }
 

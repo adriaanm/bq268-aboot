@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <dev/fbcon.h>
 #include <splash.h>
+#include "../../target/msm8909/include/stock_splash.h"
 #include <platform.h>
 #include <string.h>
 #include <arch/ops.h>
@@ -550,6 +551,10 @@ void display_default_image_on_screen(void)
 						image + (i * splash_image_width * bytes_per_bpp),
 						splash_image_width * bytes_per_bpp);
 			}
+		} else if (bytes_per_bpp == 2) {
+			/* Full-screen RGB565 splash for SPI panel */
+			memcpy(config->base, stock_splash_rgb565,
+					config->width * config->height * 2);
 		}
 #if DSI2DPI_TC358762
 	}

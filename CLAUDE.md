@@ -226,15 +226,12 @@ CAF defaults don't match the BQ268 hardware. Corrected pin assignments:
 - Backlight GPIO: 23 (was 37)
 - SPI DC GPIO: 3
 
-### Backlight: MPP4 in MPP_HIGH mode (no PWM)
-Stock uses PMIC MPP4 at `PM8x41_MMP4_BASE` with `mode=MPP_HIGH` (always-on). CAF default tried PWM via `MPP_DTEST1` which silently failed → black backlight.
+### Backlight: MPP4 in Current Sink mode (not Digital Output)
+Stock uses PMIC MPP4 in **Current Sink mode** (mode_type=6, 40mA). CAF `pm8x41_config_output_mpp()` only supports Digital Output mode — stock bypasses it with direct `pm8x41_reg_write()` calls: `MPP_MODE_CTL=0x61`, `SINK_CTL(+0x4C)=7`. **Fixed** — LK splash screen now displays correctly.
 
 ## Remaining Gaps
 
-### 1. LK Splash Screen (black)
-The SPI display initializes but the LK splash screen is black. The kernel display works fine. Likely an issue with the framebuffer write timing or SPI frame transfer in LK.
-
-### 2. Off-Mode-Charge (nice-to-have)
+### 1. Off-Mode-Charge (nice-to-have)
 ODM patched `aboot_init()` to check `off-mode-charge` DT property. If charging and power key not pressed, shows message and powers off after 30 seconds. 2 missing strings: `If power key is not pressed:` and `Your device will poweroff in 30 seconds`.
 
 ### 3. Minor String Differences

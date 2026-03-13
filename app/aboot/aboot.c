@@ -98,6 +98,21 @@
 extern  bool target_use_signed_kernel(void);
 extern void platform_uninit(void);
 extern void target_uninit(void);
+
+/* Display diagnostics from mdss_spi.c / target_display.c */
+extern int disp_diag_spi_init;
+extern int disp_diag_panel_init;
+extern int disp_diag_frame_xfer;
+extern int disp_diag_panel_on;
+extern unsigned disp_diag_fb_base;
+extern unsigned disp_diag_fb_size;
+extern unsigned disp_diag_clk_cbcr;
+extern unsigned disp_diag_ahb_cbcr;
+extern unsigned disp_diag_qup_cfg;
+extern unsigned disp_diag_spi_ioc;
+extern unsigned disp_diag_qup_base;
+extern int disp_diag_bl_enable;
+extern int disp_diag_hw_id;
 extern int get_target_boot_params(const char *cmdline, const char *part,
 				  char **buf);
 
@@ -4365,6 +4380,45 @@ void aboot_fastboot_register_commands(void)
 #endif
 	fastboot_publish("secure", is_secure_boot_enable()? "yes":"no");
 	fastboot_publish("unlocked", device.is_unlocked ? "yes":"no");
+
+	/* Display diagnostics */
+	{
+		static char disp_status[MAX_RSP_SIZE];
+		static char disp_fb_info[MAX_RSP_SIZE];
+		static char disp_fb_data[MAX_RSP_SIZE];
+		snprintf(disp_status, MAX_RSP_SIZE, "spi=%d panel=%d frame=%d on=%d",
+			disp_diag_spi_init, disp_diag_panel_init,
+			disp_diag_frame_xfer, disp_diag_panel_on);
+		fastboot_publish("disp-status", disp_status);
+		snprintf(disp_fb_info, MAX_RSP_SIZE, "base=0x%x size=%u",
+			disp_diag_fb_base, disp_diag_fb_size);
+		fastboot_publish("disp-fb", disp_fb_info);
+		/* Dump first 8 pixels (16 bytes) of framebuffer to verify content */
+		if (disp_diag_fb_base) {
+			unsigned short *fb = (unsigned short *)disp_diag_fb_base;
+			snprintf(disp_fb_data, MAX_RSP_SIZE,
+				"%04x %04x %04x %04x %04x %04x %04x %04x",
+				fb[0], fb[1], fb[2], fb[3],
+				fb[4], fb[5], fb[6], fb[7]);
+		} else {
+			snprintf(disp_fb_data, MAX_RSP_SIZE, "no-fb");
+		}
+		fastboot_publish("disp-fb-data", disp_fb_data);
+		static char disp_bl[MAX_RSP_SIZE];
+		snprintf(disp_bl, MAX_RSP_SIZE, "bl=%d hw_id=%d",
+			disp_diag_bl_enable, disp_diag_hw_id);
+		fastboot_publish("disp-bl", disp_bl);
+		static char disp_hw[MAX_RSP_SIZE];
+		snprintf(disp_hw, MAX_RSP_SIZE,
+			"clk=0x%x ahb=0x%x cfg=0x%x ioc=0x%x",
+			disp_diag_clk_cbcr, disp_diag_ahb_cbcr,
+			disp_diag_qup_cfg, disp_diag_spi_ioc);
+		fastboot_publish("disp-hw", disp_hw);
+		static char disp_qup[MAX_RSP_SIZE];
+		snprintf(disp_qup, MAX_RSP_SIZE, "0x%x",
+			disp_diag_qup_base);
+		fastboot_publish("disp-qup-base", disp_qup);
+	}
 	smem_get_hw_platform_name((unsigned char *) hw_platform_buf, sizeof(hw_platform_buf));
 	snprintf(get_variant, MAX_RSP_SIZE, "%s %s", hw_platform_buf,
 		target_is_emmc_boot()? "eMMC":"UFS");

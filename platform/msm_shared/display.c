@@ -126,7 +126,7 @@ int msm_display_config()
 			goto msm_display_config_out;
 		break;
 	case SPI_PANEL:
-		dprintf(INFO, "Config SPI PANEL.\n");
+		dprintf(CRITICAL, "Config SPI PANEL.\n");
 		ret = mdss_spi_init();
 		if (ret)
 			goto msm_display_config_out;
@@ -253,7 +253,7 @@ int msm_display_on()
 			goto msm_display_on_out;
 		break;
 	case SPI_PANEL:
-		dprintf(INFO, "Turn on SPI_PANEL.\n");
+		dprintf(CRITICAL, "Turn on SPI_PANEL.\n");
 		ret = mdss_spi_on(pinfo, &(panel->fb));
 		if (ret)
 			goto msm_display_on_out;

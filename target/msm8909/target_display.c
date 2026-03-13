@@ -33,6 +33,7 @@
 #include <msm_panel.h>
 #include <mipi_dsi.h>
 #include <pm8x41.h>
+#include <pm8x41_hw.h>
 #include <pm8x41_wled.h>
 #include <board.h>
 #include <mdp3.h>
@@ -192,10 +193,16 @@ static uint32_t dsi_pll_enable_seq_8909(uint32_t pll_base)
 	return pll_locked;
 }
 
+/* Backlight diagnostic — exposed via fastboot getvar */
+int disp_diag_bl_enable;   /* 0=not run, 1=ok */
+int disp_diag_hw_id;       /* board_hardware_id() result */
+
 int target_backlight_ctrl(struct backlight *bl, uint8_t enable)
 {
 	uint32_t hw_id = board_hardware_id();
 	struct pm8x41_mpp mpp;
+
+	disp_diag_hw_id = hw_id;
 
 	if (bl->bl_interface_type == BL_DCS)
 		return 0;
@@ -205,7 +212,11 @@ int target_backlight_ctrl(struct backlight *bl, uint8_t enable)
 	mpp.mode = MPP_HIGH;
 
 	if (enable) {
-		pm8x41_config_output_mpp(&mpp);
+		/* Stock uses Current Sink mode (6), not Digital Output (1).
+		 * MODE_CTL = (6 << 4) | MPP_HIGH = 0x61
+		 * SINK_CTL (base+0x4C) = 7 = max current (40mA) */
+		pm8x41_reg_write(mpp.base + MPP_MODE_CTL, 0x61);
+		pm8x41_reg_write(mpp.base + 0x4C, 7);
 		pm8x41_enable_mpp(&mpp, MPP_ENABLE);
 		mdelay(20);
 		if (hw_id == HW_PLATFORM_MTP || hw_id == HW_PLATFORM_QRD) {
@@ -214,6 +225,7 @@ int target_backlight_ctrl(struct backlight *bl, uint8_t enable)
 				bkl_gpio.pin_strength, bkl_gpio.pin_state);
 			gpio_set(bkl_gpio.pin_id, 2);
 		}
+		disp_diag_bl_enable = 1;
 	} else {
 		pm8x41_enable_mpp(&mpp, MPP_DISABLE);
 		mdelay(20);

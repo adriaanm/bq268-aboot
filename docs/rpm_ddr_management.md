@@ -299,6 +299,127 @@ RPM reads/writes BIMC registers at base 0x00400000:
 | +0x08000+N×0x4000 | Master port N | QoS registers per master |
 | +0x08300+N×0x4000 | M_BKE_EN | Bandwidth Kernel Enable |
 
+## RPM Sleep States and DDR Self-Refresh
+
+### RPM Idle Loop
+
+RPM has two sleep depths:
+
+- **Shallow sleep:** RPM executes WFI with NVIC interrupts masked. DDR stays in
+  its current state. Used for short idle gaps.
+
+- **Deep sleep:** RPM writes `RPM_CSR+0x44 = 0` (DDR power state = retention),
+  drops BIMC voltage via the railway driver, then executes WFI. On wake, it
+  writes `RPM_CSR+0x44 = 3` (DDR active), restores voltage, and re-evaluates
+  BIMC frequency scaling. Used when no AP work is pending.
+
+### DDR Self-Refresh Entry
+
+When the AP signals sleep via SMD, RPM's handler (`FUN_0000b4ac`) enters DDR
+self-refresh before processing sleep-set votes:
+
+1. Check if BIMC is already in self-refresh (flag at `+0x34`) — skip if set
+2. Write clock vote register (`+0xFB0`) to keep BIMC clocks alive during
+   transition
+3. Save DPE_CONFIG register (`+0x304`)
+4. Write `+0x304` with `| 0x1000` (CGC override — force DDR clocks on)
+5. Write `+0x304` with `| 0x40` (issue self-refresh entry command)
+6. Poll `+0x304` bit 6 until clear (command accepted by DRAM)
+7. Poll status register `+0x0C` bit 2 until set (self-refresh entry complete)
+8. Write `+0x20 = 0` (mark SCMO inactive)
+9. Restore `+0x304` to original value (ungating clocks)
+10. Set self-refresh flag (`+0x34 = 1`)
+
+### DDR Self-Refresh Exit
+
+On AP wake (`FUN_0000b604`), RPM exits self-refresh:
+
+1. Clear self-refresh flag (`+0x34 = 0`)
+2. Write clock vote register (`+0xFB0`)
+3. Read `+0xe80` — **checks if DDR PHY/DLL lost lock during power-down**
+4. Write `+0x304` with `| 0x1000` then `| 0x40` (self-refresh exit command)
+5. Poll bit 6 clear, poll status
+6. **If `+0xe80 & 1` is set**: write `+0x304` with `| 0x4000` (trigger DDR
+   PHY DLL re-training / re-lock), poll for completion
+7. Write `+0x28 = 2` (rank power-up config)
+8. Write `+0x20 = 1` (mark SCMO active)
+9. Poll status until DDR ready
+
+Step 6 is critical — the `+0x4000` DLL re-training path is conditional on
+`+0xe80 & 1`. If this status bit doesn't accurately reflect DLL lock loss
+(e.g., due to a brief power-down that's too short for the status to update),
+the PHY could be running with a stale DLL lock, causing marginal timing on
+subsequent DDR accesses.
+
+### BIMC Frequency Scaling Decisions
+
+RPM evaluates DDR frequency scaling opportunities from its idle loop via a
+deadline-based scheduler:
+
+1. Read MPM timer (56-bit global counter at 0x83000)
+2. Calculate time until next scheduled wakeup
+3. Multiply by 0.75 (safety margin)
+4. Compare against minimum BIMC frequency switch time (stored per-clock)
+5. If enough time: proceed with clock switch. If not: skip.
+
+A **hysteresis mechanism** tracks recent frequency changes. If the number of
+changes exceeds a threshold, RPM forces a scale regardless of deadline margin.
+
+Event codes logged during this process:
+- **0xcb**: Hysteresis limit exceeded, forcing scale
+- **0xcc**: Scale in progress, not yet complete
+- **0xcd**: Scale completed
+- **0xce**: Starting scale (deadline-triggered)
+- **0xcf**: Skipping scale (insufficient time margin)
+- **0xe6**: Starting scale (pre-sleep check)
+
+### Deep Sleep BIMC Sequence
+
+During RPM deep sleep entry:
+
+1. Force-evaluate BIMC scaling (`FUN_0001a59c(1)`) — may switch frequency
+2. Set BIMC voltage to retention level
+3. Write `RPM_CSR+0x44 = 0` (DDR retention/power-down)
+4. WFI
+
+On wake:
+
+1. Write `RPM_CSR+0x44 = 3` (DDR active)
+2. Busy-wait ~153 timer ticks
+3. Poll `RPM_CSR+0x4C` bit 20 until set (BIMC PLL locked)
+4. Configure PLL divider
+5. Poll second PLL at `RPM_CSR+0x50` bit 20 (locked)
+6. Restore BIMC voltage to active level
+7. Re-evaluate BIMC scaling
+
+### RPM CSR Registers (DDR power state)
+
+| Address | Register | Values |
+|---------|----------|--------|
+| 0x80004 | RPM_SLEEP_STATUS | CXO/sleep votes |
+| 0x80008 | BIMC_CLK_CFG | Clock config |
+| 0x80040 | DDR_CMD_STATUS | Polled for bit 1 |
+| 0x80044 | DDR_POWER_STATE | 0=retention, 3=active |
+| 0x8004C | BIMC_PLL0_STATUS | Bit 20=locked, lower bits=divider |
+| 0x80050 | BIMC_PLL1_STATUS | Same format as PLL0 |
+| 0x80070 | DDR_SELF_REFRESH | 2=enter, 0=exit |
+
+### Voltage Rails During Sleep
+
+RPM manages three voltage state levels for DDR:
+
+| State | Description | VDDMX | VDDCX |
+|-------|-------------|-------|-------|
+| 0 | Active-low / retention | Minimum | Minimum |
+| 1 | Active | Per clock plan corner | Per clock plan corner |
+| 2 | Reserved | — | — |
+
+The railway driver functions (`FUN_00014270`, `FUN_00015670`) accept string
+rail names: `"vddcx"`, `"vddmx"`, `"vdda_ebi"`, `"vddapc0"`. During deep
+sleep, RPM drops to state 0 (retention). The VDD_BIMC rail is tracked
+separately from the railway driver, managed directly by the BIMC clock
+framework.
+
 ## Implications for Mainline Kernel Bringup
 
 ### Required Votes
@@ -333,6 +454,50 @@ If GPLL2 is not enabled or not locked, SBL1 did not configure it and the
 The RPM firmware references `gcc_dehr_clk` (DDR Emergency Halt Recovery).
 This clock must be enabled for safe DDR frequency transitions. The kernel's
 GCC clock driver should ensure this clock is on whenever BIMC is active.
+
+### DDR Self-Refresh and Sustained Write Instability
+
+The RPM firmware autonomously cycles DDR in and out of self-refresh based on
+its internal idle detection. This has two consequences for mainline kernels:
+
+**Problem 1: Self-refresh exit timing.** RPM's self-refresh exit path has a
+conditional DLL re-training step that fires only if `BIMC_S_DDR0+0xe80 & 1`
+is set. If the DDR PHY lost DLL lock during power-down but this status bit
+didn't update (e.g., because the power-down was too brief), DDR accesses
+resume with stale PHY timing. This manifests as rare bit errors that
+accumulate over sustained write bursts until a critical structure is
+corrupted, triggering a PMIC reset.
+
+**Problem 2: RPM autonomous deep sleep.** When no AP work is pending in the
+SMD channel, RPM may enter deep sleep: dropping DDR to retention mode
+(`DDR_POWER_STATE=0`), lowering VDDMX/VDDCX, and executing WFI. On wake, it
+must re-lock the BIMC PLL, restore voltage, and bring DDR back to active. If
+the AP resumes DDR writes during this restoration window, accesses hit a
+partially-initialized memory controller.
+
+**Why CAF 3.18 avoids this:** CAF sends continuous bandwidth votes via the
+`cpubw` devfreq governor backed by `bimc-bwmon` (hardware bandwidth monitor).
+These votes keep RPM's DDR power state at "active" with a non-zero bandwidth
+floor, preventing RPM from entering deep DDR power-down during AP activity.
+The bandwidth monitor hardware generates interrupts when traffic changes,
+ensuring RPM always has a current picture of AP memory demand.
+
+**Mitigation strategies:**
+
+1. Send a minimum bandwidth floor vote in the sleep set to prevent RPM from
+   entering DDR retention during idle gaps. Even a small non-zero BW vote
+   (`bslv` ID=0, `bw`=1) keeps DDR active.
+
+2. Use the `MEM_CLK` sleep-set vote to set a floor DDR frequency that
+   prevents RPM from dropping to XO (9.6 MHz) during brief idle windows.
+
+3. Wire up `bimc-bwmon` if the hardware is compatible — this gives RPM
+   real-time bandwidth demand information, eliminating the blind spots that
+   cause aggressive power-down.
+
+4. Ensure the kernel's cpuidle driver signals AP active/sleep state correctly
+   via the SPM (Subsystem Power Manager), so RPM's SMD handler accurately
+   knows when the AP is idle vs actively accessing DDR.
 
 ## Decompilation Method
 

@@ -59,7 +59,7 @@ RPM stores clock frequency plans as arrays of 40-byte structs:
 ```c
 struct clk_plan_entry {
     uint32_t freq_hz;       /* target frequency in Hz */
-    uint32_t src_sel;       /* PLL source: 1=XO, 2=GPLL0, 3=GPLL1, 8=GPLL2 */
+    uint32_t src_sel;       /* PLL source: 1=XO, 2=GPLL0, 3=GPLL1, 8=BIMC_PLL */
     uint32_t div;           /* integer divider (freq = PLL_rate / div) */
     uint32_t flags[4];      /* configuration flags */
     uint32_t vdd_corner;    /* minimum voltage corner: 1=SVS_LOW, 3=SVS, 5=NOM */
@@ -79,16 +79,34 @@ then raises the corresponding voltage corner if needed.
 | 100 | GPLL0 | 8 | 1 (SVS_LOW) | Low-power idle |
 | 200 | GPLL0 | 4 | 1 (SVS_LOW) | Light load |
 | 400 | GPLL0 | 2 | 3 (SVS) | Normal operating point |
-| 533 | GPLL2 | 2 | 5 (NOM) | Maximum — dedicated PLL |
+| 533 | BIMC_PLL | 2 | 5 (NOM) | Maximum — dedicated PLL |
+
+The RPM firmware's internal `src_sel` values map to PLLs as follows (verified
+against CAF GCC parent maps and frequency arithmetic):
+
+| src_sel | PLL | GCC Offset | Rate | Used by |
+|---------|-----|-----------|------|---------|
+| 1 | XO | — | 19.2 MHz | All clocks (sleep) |
+| 2 | GPLL0 | 0x21000 | 800 MHz | BIMC ≤400, SNOC, PCNOC, QPIC |
+| 3 | GPLL1 | 0x20000 | 614.4 MHz | A7SS (CPU subsystem) |
+| 8 | BIMC_PLL | 0x23000 | ~1066 MHz | BIMC 533 MHz only |
+
+Note: `src_sel` values are RPM firmware's internal PLL indices, not the GCC
+hardware `CFG_RCGR.SRC_SEL` field (which uses 0=XO, 1=GPLL0, 2=BIMC_PLL).
+
+GPLL2 (GCC offset 0x25000, 792 MHz) is used by camera MCLK and GFX3D clocks
+but is **not** used for DDR. The dedicated DDR PLL is **BIMC_PLL** at GCC
+offset 0x23000, an alpha PLL with L=55 + fractional alpha, producing ~1066 MHz.
+1066÷2 = 533 MHz DDR clock.
 
 The 400→533 MHz transition is a **PLL source switch**: all frequencies up to
 400 MHz use GPLL0 (the main system PLL, 800 MHz) with integer dividers. The
-533 MHz entry uses GPLL2, a dedicated BIMC PLL. This source switch is
+533 MHz entry switches to BIMC_PLL, a dedicated DDR PLL. This source switch is
 qualitatively different from a simple divider change — RPM must:
 
-1. Ensure GPLL2 is enabled and locked
+1. Ensure BIMC_PLL is enabled and locked (vote bit 2 in APCS_GPLL_ENA_VOTE)
 2. Raise VDDCX/VDDMX to the Nominal corner
-3. Switch the BIMC clock mux from GPLL0 to GPLL2
+3. Switch the BIMC clock mux from GPLL0 to BIMC_PLL
 4. Wait for the clock to stabilize
 
 If any step fails or is mis-sequenced, DDR loses its clock reference
@@ -150,15 +168,17 @@ momentarily, causing memory corruption.
 
 ## PLL Sources
 
-| ID | PLL | Nominal Rate | GCC Register Base | Used By |
-|----|-----|-------------|-------------------|---------|
-| 1 | XO | 19.2 MHz | — | All clocks (sleep) |
-| 2 | GPLL0 | 800 MHz | GCC + 0x21000 | SNOC, PCNOC, BIMC ≤400, APSS, QPIC |
-| 3 | GPLL1 | 614.4 MHz | GCC + 0x20000 | A7SS |
-| 8 | GPLL2 | 1066 MHz | GCC + 0x4C000 | BIMC 533 MHz only |
+| RPM src_sel | PLL | Rate | GCC Offset | Vote Bit | Used By |
+|-------------|-----|------|-----------|----------|---------|
+| 1 | XO | 19.2 MHz | — | — | All clocks (sleep/low-power) |
+| 2 | GPLL0 | 800 MHz | 0x21000 | BIT(0) | SNOC, PCNOC, BIMC ≤400, APSS, QPIC |
+| 3 | GPLL1 | 614.4 MHz | 0x20000 | BIT(1) | A7SS (CPU subsystem) |
+| 8 | BIMC_PLL | ~1066 MHz | 0x23000 | BIT(2) | BIMC 533 MHz only |
+| — | GPLL2 | 792 MHz | 0x25000 | BIT(3) | Camera MCLK, GFX3D (not DDR) |
 
 GPLL0 at 800 MHz is the workhorse — all bus clocks derive from it via integer
-division. GPLL2 at 1066 MHz exists solely to provide 533 MHz DDR (1066÷2).
+division. BIMC_PLL at ~1066 MHz is a dedicated alpha PLL (L=55 + fractional)
+that exists solely to provide 533 MHz DDR (1066÷2). GPLL2 is unrelated to DDR.
 
 ## Voltage Rails and Corner Mapping
 
@@ -226,16 +246,16 @@ When RPM receives a `BUS_SLAVE` (bslv) vote for EBI (ID 0), it:
 ### The 400→533 MHz Transition
 
 The BIMC frequency plan has a discontinuity at 400→533 MHz: it switches from
-GPLL0 (src_sel=2) to GPLL2 (src_sel=8). This is the only clock in the system
-that uses GPLL2. The transition requires:
+GPLL0 (src_sel=2) to BIMC_PLL (src_sel=8). This is the only clock in the
+system that uses BIMC_PLL. The transition requires:
 
-- GPLL2 must be enabled and phase-locked (check GCC_GPLL2_MODE at 0x184c000)
+- BIMC_PLL must be enabled and phase-locked (vote bit 2 in APCS_GPLL_ENA_VOTE)
 - VDDCX/VDDMX must be at corner 5 (Nominal) before the switch
 - The BIMC clock mux must glitch-free switch between PLL sources
 - `gcc_dehr_clk` (DDR Emergency Halt Recovery) should be enabled
 
-If GPLL2 was never enabled by SBL1 (because SBL1 only needed ≤400 MHz), RPM
-may attempt to switch to an unlocked PLL, causing DDR to lose its clock
+If BIMC_PLL was never enabled by SBL1 (because SBL1 only needed ≤400 MHz),
+RPM may attempt to switch to an unlocked PLL, causing DDR to lose its clock
 reference. This manifests as memory corruption under sustained write load.
 
 ### Sleep/Wake Transitions
@@ -285,7 +305,8 @@ RPM directly programs these GCC (Global Clock Controller) registers:
 | GCC_BIMC_CBCR | 0x0183101C | BIMC clock branch control |
 | GCC_GPLL0_MODE | 0x01821000 | Main PLL mode/enable |
 | GCC_GPLL1_MODE | 0x01820000 | Secondary PLL mode |
-| GCC_GPLL2_MODE | 0x0184C000 | BIMC PLL mode (DDR 533 MHz) |
+| GCC_BIMC_PLL_MODE | 0x01823000 | DDR PLL mode (533 MHz source) |
+| GCC_GPLL2_MODE | 0x01825000 | Camera/GFX PLL (not DDR) |
 
 ## BIMC (Bus Integrated Memory Controller) Registers
 
@@ -433,21 +454,25 @@ At minimum, the kernel must send these RPM votes for stable DDR operation:
 
 ### DDR Frequency Pinning
 
-If the GPLL2 PLL source switch is unstable, the safest approach is to pin the
+If the BIMC_PLL source switch is unstable, the safest approach is to pin the
 BIMC clock at 400 MHz by sending a `MEM_CLK` (clk2) ID=0 vote with key
 `KHz`=400000. This keeps RPM on GPLL0÷2 and prevents the PLL source switch.
 The 533→400 MHz reduction is a ~25% bandwidth loss but avoids the transition
 hazard entirely.
 
-### GPLL2 Verification
+### BIMC_PLL Verification
 
-Before allowing 533 MHz DDR, verify GPLL2 status by reading GCC_GPLL2_MODE
-(0x0184C000):
+Before allowing 533 MHz DDR, verify BIMC_PLL status by reading
+GCC_BIMC_PLL_MODE (GCC base + 0x23000):
 - Bit 0: PLL enable
-- Bit 31: PLL lock detect
+- Bit 2: vote bit in APCS_GPLL_ENA_VOTE (0x45000)
+- Bit 20: FSM enable
+- Bit 30/31: PLL active/lock detect
 
-If GPLL2 is not enabled or not locked, SBL1 did not configure it and the
-400→533 transition will fail.
+If BIMC_PLL is not enabled or not locked, the 400→533 transition will fail.
+SBL1 may configure the PLL L/ALPHA values (L=55) but leave it disabled if it
+only needs ≤400 MHz. The kernel's GCC driver should pre-enable it via
+`CLK_IS_CRITICAL` so it's locked before RPM attempts to use it.
 
 ### gcc_dehr_clk
 

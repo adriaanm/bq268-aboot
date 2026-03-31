@@ -3891,6 +3891,341 @@ void cmd_oem_devinfo(const char *arg, void *data, unsigned sz)
 	fastboot_okay("");
 }
 
+void cmd_oem_smem_ptable(const char *arg, void *data, unsigned sz)
+{
+	char response[MAX_RSP_SIZE];
+	ram_partition ptn_entry;
+	uint32_t i, len;
+	static const char *type_names[] = {
+		"UNKNOWN", "SYS_MEMORY", "BOOT_REGION1", "BOOT_REGION2",
+		"APPSBL", "APPS"
+	};
+	static const char *cat_names[] = {
+		"SMI", "EBI1", "EBI2", "QDSP6", "IRAM", "IMEM",
+		"EBI0_CS0", "EBI0_CS1", "EBI1_CS0", "EBI1_CS1",
+		[0xE] = "SDRAM"
+	};
+	static const char *domain_names[] = {
+		"DEFAULT", "APPS", "MODEM", "SHARED"
+	};
+
+	if (!smem_ram_ptable_init_v1()) {
+		fastboot_fail("smem_ram_ptable_init_v1 failed");
+		return;
+	}
+
+	len = smem_get_ram_ptable_len();
+	snprintf(response, sizeof(response), "SMEM RAM ptable: %u entries", len);
+	fastboot_info(response);
+
+	for (i = 0; i < len; i++) {
+		smem_get_ram_ptable_entry(&ptn_entry, i);
+
+		if (ptn_entry.size == 0)
+			continue;
+
+		const char *type_str = (ptn_entry.type < 6) ?
+			type_names[ptn_entry.type] : "?";
+		const char *cat_str = (ptn_entry.category == 0xE) ?
+			"SDRAM" : (ptn_entry.category < 10) ?
+			cat_names[ptn_entry.category] : "?";
+		const char *dom_str = (ptn_entry.domain < 4) ?
+			domain_names[ptn_entry.domain] : "?";
+
+		snprintf(response, sizeof(response),
+			"[%u] %08llx-%08llx %s %s %s",
+			i,
+			ptn_entry.start,
+			ptn_entry.start + ptn_entry.size - 1,
+			type_str, cat_str, dom_str);
+		fastboot_info(response);
+
+		snprintf(response, sizeof(response),
+			"    size=%lluMB attr=%u name=%.16s",
+			ptn_entry.size >> 20,
+			ptn_entry.attr,
+			ptn_entry.name);
+		fastboot_info(response);
+	}
+
+	/* Also show aboot's own location */
+	snprintf(response, sizeof(response),
+		"aboot: %08x-%08x (MEMBASE/MEMSIZE)",
+		MEMBASE, MEMBASE + MEMSIZE - 1);
+	fastboot_info(response);
+
+	snprintf(response, sizeof(response),
+		"scratch: %08x (target_get_scratch_address)",
+		(uint32_t)(uintptr_t)target_get_scratch_address());
+	fastboot_info(response);
+
+	fastboot_okay("");
+}
+
+static void dump_mmio_4wide(uint32_t base, uint32_t count)
+{
+	char response[MAX_RSP_SIZE];
+	uint32_t i;
+	for (i = 0; i < count; i += 4) {
+		uint32_t a = base + i * 4;
+		uint32_t n = (count - i < 4) ? count - i : 4;
+		if (n == 4)
+			snprintf(response, sizeof(response),
+				"%07x: %08x %08x %08x %08x",
+				a, readl(a), readl(a+4), readl(a+8), readl(a+12));
+		else if (n == 3)
+			snprintf(response, sizeof(response),
+				"%07x: %08x %08x %08x",
+				a, readl(a), readl(a+4), readl(a+8));
+		else if (n == 2)
+			snprintf(response, sizeof(response),
+				"%07x: %08x %08x",
+				a, readl(a), readl(a+4));
+		else
+			snprintf(response, sizeof(response),
+				"%07x: %08x", a, readl(a));
+		fastboot_info(response);
+	}
+}
+
+static void dump_region_hex(uint32_t base, uint32_t size, const char *name)
+{
+	char response[MAX_RSP_SIZE];
+	uint32_t i;
+
+	snprintf(response, sizeof(response),
+		"=== %s @%08x +%x ===", name, base, size);
+	fastboot_info(response);
+
+	for (i = 0; i < size; i += 16) {
+		uint32_t a = base + i;
+		uint32_t v0 = readl(a);
+		uint32_t v1 = readl(a + 4);
+		uint32_t v2 = readl(a + 8);
+		uint32_t v3 = readl(a + 12);
+		snprintf(response, sizeof(response),
+			"%08x: %08x %08x %08x %08x",
+			a, v0, v1, v2, v3);
+		fastboot_info(response);
+	}
+}
+
+void cmd_oem_dump_rpm(const char *arg, void *data, unsigned sz)
+{
+	/*
+	 * Dump RPM-related peripheral state for the Unicorn emulator.
+	 * Only reads AP-accessible regions — RPM SRAM (0x90000) is
+	 * XPU-protected and causes data abort.
+	 *
+	 * Parse with: tools/rpm_emu/dump_rpm_state.py --parse-log <output>
+	 */
+
+	/* === Safe peripheral registers (proven in oem dump-ddr) === */
+
+	/* GCC PLL registers */
+	dump_region_hex(0x01821000, 0x40, "GCC_GPLL0");
+	dump_region_hex(0x01820000, 0x40, "GCC_GPLL1");
+	dump_region_hex(0x01823000, 0x40, "GCC_BIMC_PLL");
+	dump_region_hex(0x01825000, 0x40, "GCC_GPLL2");
+
+	/* GCC BIMC/DDR clock registers */
+	dump_region_hex(0x01831000, 0x20, "GCC_BIMC_CLK");
+	dump_region_hex(0x01832000, 0x20, "GCC_DDR_CLK");
+
+	/* GCC misc: vote, DEHR, SNOC, PCNOC */
+	dump_region_hex(0x01845000, 0x10, "GCC_VOTE");
+	dump_region_hex(0x01836000, 0x20, "GCC_DEHR_CLK");
+	dump_region_hex(0x01826000, 0x20, "GCC_SNOC_CLK");
+	dump_region_hex(0x01827000, 0x20, "GCC_PCNOC_CLK");
+
+	/* RPM CSR (0x80000) — XPU-protected, skip */
+
+	/* BIMC global config */
+	dump_region_hex(0x00400000, 0x40, "BIMC_GLOBAL");
+
+	/* BIMC S_DDR0 — DDR slave port (critical for SR exit analysis) */
+	dump_region_hex(0x00448000, 0x40, "BIMC_S_DDR0");
+	dump_region_hex(0x00448100, 0x40, "BIMC_S_DDR0_SCMO");
+	dump_region_hex(0x00448200, 0x20, "BIMC_S_DDR0_DPE_BASE");
+	dump_region_hex(0x00448300, 0x20, "BIMC_S_DDR0_DPE_CONFIG");
+	dump_region_hex(0x00448E80, 0x10, "BIMC_S_DDR0_PHY_DLL");
+	dump_region_hex(0x00448FB0, 0x10, "BIMC_S_DDR0_CLK_VOTE");
+
+	/* BIMC master ports */
+	dump_region_hex(0x00408000, 0x40, "BIMC_M0_CPU");
+	dump_region_hex(0x00408800, 0x40, "BIMC_M1_GPU");
+	dump_region_hex(0x00409000, 0x40, "BIMC_M2_SNOC0");
+
+	/* RPM Message RAM (0x60000 — shared AP<->RPM IPC, accessible) */
+	dump_region_hex(0x00060000, 0x100, "RPM_MSG_RAM");
+
+	/* RPM SRAM/CSR (0x80000-0x9FFFF) — XPU-protected, skip */
+	/* RPM Code/Data RAM (0x200000-0x295E80) — XPU-protected, skip */
+
+	fastboot_okay("");
+}
+
+void cmd_oem_dump_ddr(const char *arg, void *data, unsigned sz)
+{
+	char response[MAX_RSP_SIZE];
+	uint32_t i;
+
+	/* --- SMEM DDR partition info --- */
+	fastboot_info("=== SMEM RAM partitions ===");
+	if (smem_ram_ptable_init_v1()) {
+		uint32_t len = smem_get_ram_ptable_len();
+		for (i = 0; i < len; i++) {
+			ram_partition ptn;
+			smem_get_ram_ptable_entry(&ptn, i);
+			if (ptn.size == 0)
+				continue;
+			snprintf(response, sizeof(response),
+				"[%u] %08llx+%08llx type=%u cat=%u hw_info=0x%x",
+				i, ptn.start, ptn.size, ptn.type,
+				ptn.category, ptn.hw_info);
+			fastboot_info(response);
+		}
+	}
+
+	/* --- BIMC global config (0x400000) --- */
+	fastboot_info("=== BIMC global ===");
+	dump_mmio_4wide(0x400000, 16);
+
+	/* --- BIMC master port 0 (CPU): QoS + BKE --- */
+	fastboot_info("=== BIMC M0(CPU) qos+bke ===");
+	dump_mmio_4wide(0x408000, 4);   /* QoS mode/priority */
+	dump_mmio_4wide(0x408100, 16);  /* BKE health */
+	dump_mmio_4wide(0x408200, 4);   /* BKE enable/bw */
+	dump_mmio_4wide(0x408300, 16);  /* BKE throttle */
+
+	/* --- BIMC master port 1 (GPU) --- */
+	fastboot_info("=== BIMC M1(GPU) ===");
+	dump_mmio_4wide(0x408800, 16);
+
+	/* --- BIMC master port 2 (snoc_bimc_0 — SDHCI/USB) --- */
+	fastboot_info("=== BIMC M2(snoc0) ===");
+	dump_mmio_4wide(0x409000, 16);
+
+	/* --- BIMC master port 3 (snoc_bimc_1) --- */
+	fastboot_info("=== BIMC M3(snoc1) ===");
+	dump_mmio_4wide(0x409800, 16);
+
+	/* M4/M5 (TCU) skipped — bus error on this SoC variant */
+
+	/* --- BIMC ports at 0x4000 stride (mainline driver uses this) --- */
+	/* Driver: qos_offset=0x8000, port_stride=0x4000 → ports at
+	 * 0x408000, 0x40C000, 0x410000, 0x414000, 0x418000, 0x41C000
+	 * Compare with 0x800 stride (0x408000,0x408800,...) above */
+	fastboot_info("=== BIMC 0x4000-stride check ===");
+	dump_mmio_4wide(0x40C000, 16);  /* driver M1 */
+	dump_mmio_4wide(0x410000, 16);  /* driver M2 */
+	dump_mmio_4wide(0x414000, 16);  /* driver M3 */
+
+	/* --- RPM MSG RAM (0x60000) --- */
+	fastboot_info("=== RPM MSG RAM ===");
+	dump_mmio_4wide(0x60000, 4);
+
+	/* --- DDR PHY (0x448000), non-zero region only --- */
+	fastboot_info("=== DDR PHY ===");
+	dump_mmio_4wide(0x448000, 36);  /* first 36 regs cover active config */
+
+	/* --- PMIC identification --- */
+	fastboot_info("=== PMIC ===");
+	{
+		/* REVID peripheral: slave 0 periph 0x01 */
+		uint8_t rev1  = pm8x41_reg_read(0x0100);  /* DIG_MAJOR */
+		uint8_t rev2  = pm8x41_reg_read(0x0101);  /* DIG_MINOR */
+		uint8_t rev3  = pm8x41_reg_read(0x0102);  /* ANA_MAJOR */
+		uint8_t rev4  = pm8x41_reg_read(0x0103);  /* ANA_MINOR */
+		uint8_t type  = pm8x41_reg_read(0x0104);  /* PERPH_TYPE */
+		uint8_t stype = pm8x41_reg_read(0x0105);  /* PERPH_SUBTYPE */
+		snprintf(response, sizeof(response),
+			"REVID dig=%x.%x ana=%x.%x type=%02x/%02x",
+			rev1, rev2, rev3, rev4, stype, type);
+		fastboot_info(response);
+	}
+
+	/* --- PMIC SMPS (slave 1, PM8909 has S1+S2 only) --- */
+	{
+		static const struct { uint32_t base; const char *name; } smps[] = {
+			{ 0x11400, "S1" },
+			{ 0x11700, "S2" },
+		};
+		unsigned s;
+		for (s = 0; s < 2; s++) {
+			uint32_t b = smps[s].base;
+			uint8_t type_lo = pm8x41_reg_read(b | 0x04);
+			uint8_t type_hi = pm8x41_reg_read(b | 0x05);
+			uint8_t status  = pm8x41_reg_read(b | 0x08);
+			uint8_t range   = pm8x41_reg_read(b | 0x40);
+			uint8_t vset    = pm8x41_reg_read(b | 0x41);
+			uint8_t mode    = pm8x41_reg_read(b | 0x45);
+			snprintf(response, sizeof(response),
+				"%s ty=%02x/%02x st=%02x rng=%02x vset=%02x mode=%02x",
+				smps[s].name,
+				type_hi, type_lo, status, range, vset, mode);
+			fastboot_info(response);
+		}
+	}
+
+	/* LDOs skipped: most are RPM-owned, SPMI reads hang */
+	/* L1(0x40) is apps-readable but L2+(0x41+) are RPM-owned */
+
+	/* --- GCC BIMC/DDR clocks --- */
+	fastboot_info("=== GCC clocks ===");
+	{
+		uint32_t bimc_cmd  = readl(0x1831000);
+		uint32_t bimc_cfg  = readl(0x1831004);
+		uint32_t bimc_cbcr = readl(0x1831018);
+		uint32_t ddr_cmd   = readl(0x1832000);
+		uint32_t ddr_cfg   = readl(0x1832004);
+		uint32_t ddr_cbcr  = readl(0x1832018);
+		snprintf(response, sizeof(response),
+			"BIMC cmd=%08x cfg=%08x cbcr=%08x",
+			bimc_cmd, bimc_cfg, bimc_cbcr);
+		fastboot_info(response);
+		snprintf(response, sizeof(response),
+			"DDR  cmd=%08x cfg=%08x cbcr=%08x",
+			ddr_cmd, ddr_cfg, ddr_cbcr);
+		fastboot_info(response);
+	}
+
+	/* --- GPLL status --- */
+	{
+		uint32_t gpll0_mode   = readl(0x1821000);
+		uint32_t gpll0_status = readl(0x1821024);
+		uint32_t gpll1_mode   = readl(0x1820000);
+		uint32_t gpll1_status = readl(0x1820024);
+		uint32_t gpll2_mode   = readl(0x184A000);
+		uint32_t gpll2_status = readl(0x184A024);
+		snprintf(response, sizeof(response),
+			"GPLL0 m=%08x s=%08x GPLL1 m=%08x s=%08x",
+			gpll0_mode, gpll0_status, gpll1_mode, gpll1_status);
+		fastboot_info(response);
+		snprintf(response, sizeof(response),
+			"GPLL2 m=%08x s=%08x",
+			gpll2_mode, gpll2_status);
+		fastboot_info(response);
+	}
+
+	/* --- L3 (VDDMX) last — may hang if RPM-owned --- */
+	fastboot_info("=== L3 (may hang) ===");
+	{
+		uint8_t l3_type_lo = pm8x41_reg_read(0x4204);
+		uint8_t l3_type_hi = pm8x41_reg_read(0x4205);
+		uint8_t l3_status  = pm8x41_reg_read(0x4208);
+		uint8_t l3_range   = pm8x41_reg_read(0x4240);
+		uint8_t l3_vset    = pm8x41_reg_read(0x4241);
+		uint8_t l3_mode    = pm8x41_reg_read(0x4245);
+		snprintf(response, sizeof(response),
+			"L3 ty=%02x/%02x st=%02x rng=%02x vset=%02x mode=%02x",
+			l3_type_hi, l3_type_lo, l3_status, l3_range, l3_vset, l3_mode);
+		fastboot_info(response);
+	}
+
+	fastboot_okay("");
+}
+
 void cmd_flashing_get_unlock_ability(const char *arg, void *data, unsigned sz)
 {
 	char response[MAX_RSP_SIZE];
@@ -4353,6 +4688,9 @@ void aboot_fastboot_register_commands(void)
 						{"oem disable-charger-screen", cmd_oem_disable_charger_screen},
 						{"oem off-mode-charge", cmd_oem_off_mode_charger},
 						{"oem select-display-panel", cmd_oem_select_display_panel},
+						{"oem smem-ptable", cmd_oem_smem_ptable},
+						{"oem dump-ddr", cmd_oem_dump_ddr},
+						{"oem dump-rpm", cmd_oem_dump_rpm},
 						{"set_active",cmd_set_active},
 #if UNITTEST_FW_SUPPORT
 						{"oem run-tests", cmd_oem_runtests},

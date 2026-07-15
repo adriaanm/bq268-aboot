@@ -265,6 +265,36 @@ chmod +x tools/gcc48-wrapper/*
 
 `local.mk` defaults to `TOOLCHAIN_PREFIX=tools/gcc48-wrapper/arm-eabi-` so just `make` works after generating wrappers. Use `-j1` with qemu (slow, parallel causes OOM).
 
+### Mac-only build (Apple `container` + qemu — no Rosetta, no buildbox)
+
+The streamlined path on Apple Silicon. An **arm64** Linux container (native, no
+Rosetta) runs the **x86_64** gcc-4.8 prebuilt under `qemu-user` via `binfmt_misc`.
+Verified **byte-identical** to the x86_64 buildbox output (same `aboot_signed.bin`
+SHA-256), so it's a drop-in replacement.
+
+```bash
+./tools/mac-build.sh          # one command; wraps `container run`
+```
+
+One-time toolchain seed (the x86_64 arm-eabi-4.8 prebuilt, ~110 MB) to the
+default location `../.toolchain/arm-eabi-4.8` (override with `$TOOLCHAIN_DIR`):
+
+```bash
+rsync -a debian:arm-eabi-4.8/ ../.toolchain/arm-eabi-4.8/
+```
+
+How it works (see `tools/mac-build.sh` + `tools/container-build.sh`):
+- `container run --arch arm64 --cap-add ALL` — `CAP_SYS_ADMIN` is required to
+  `mount -t binfmt_misc` inside the container.
+- Bind-mounts the repo at `/home/adriaan/bq268-aboot` and the toolchain at
+  `/home/adriaan/arm-eabi-4.8`.
+- Installs `qemu-user-static binfmt-support` + **multiarch amd64** runtime libs
+  (`libc6:amd64 zlib1g:amd64 libstdc++6:amd64`) — the x86_64 `as`/`cc1`/`ld` need
+  `libz`/`libstdc++`; `libc6-amd64-cross` alone is **not** enough.
+- Registers `qemu-x86_64` (`update-binfmts --enable`), then builds with
+  `TOOLCHAIN_PREFIX=/home/adriaan/arm-eabi-4.8/bin/arm-eabi-` (direct path — with
+  binfmt active the `tools/gcc48-wrapper/` shims are unnecessary).
+
 ### Build Output
 - `build-msm8909/aboot_signed.bin` — Qualcomm-format signed ELF for flashing (`fastboot flash aboot aboot_signed.bin`)
 - `build-msm8909/emmc_appsboot.mbn` — raw stripped ELF (intermediate, for debugging)

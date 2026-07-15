@@ -279,3 +279,20 @@ int mdss_spi_on(struct msm_panel_info *pinfo, struct fbcon_config *fb)
 	 * Stock spi_qup_transfer also always returns 0. */
 	return 0;
 }
+
+/* Re-flush the framebuffer to the panel after init (used by the BQ268 charge
+ * screen to repaint at runtime).  The panel init already set the full-screen
+ * address window (CASET/RASET) and left it intact, so we only re-issue RAMWR
+ * (0x2C) to reset the GRAM write pointer to the window origin, then stream a
+ * fresh frame.  Safe to call any number of times once display init has run. */
+int mdss_spi_display_update(struct fbcon_config *fb)
+{
+	char ramwr = 0x2C;
+
+	if (!dev || !fb || !fb->base)
+		return -ENODEV;
+
+	mdss_spi_write_cmd(&ramwr);
+	return mdss_spi_write_frame(fb->base,
+				    fb->width * fb->height * (fb->bpp / 8));
+}

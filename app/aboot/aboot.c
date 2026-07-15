@@ -66,6 +66,7 @@
 #include <pm8x41_adc.h>
 #include <platform/gpio.h>
 #include <gpio.h>
+#include <dev/fbcon.h>
 #endif
 #include <sys/types.h>
 #if USE_RPMB_FOR_DEVINFO
@@ -4829,18 +4830,32 @@ void aboot_fastboot_register_commands(void)
 
 #if WITH_BQ268_CHARGE_MODE
 /* ──────────────────────────────────────────────────────────────────────
- * BQ268 off-mode charge indicator.
+ * BQ268 off-mode charge / standby screen.
  *
  * The kernel arms the PON_USB_CHG / PON_DC_CHG power-on triggers at
  * shutdown, so inserting a charger while the device is off cold-boots the
  * SoC straight into aboot (PON reason 0x10, cold=1).  Rather than boot
- * Alpine, we run this low-power loop: a slow green breathing pulse while
- * charging, steady red when the battery is low, LCD backlight off.
+ * Alpine, we sit in this low-power standby loop until the user deliberately
+ * asks to start.  This board has *no* key that can wake the SoC from a full
+ * power-off — only a charger insert can — so the loop must never power the
+ * device off and never auto-boot; doing either would strand the device off
+ * until it is next docked (a battery-pull to recover).  Undocking therefore
+ * just keeps waiting here.
  *
- *   - Hold the main PTT (GPIO91, active-low) to break out and boot Alpine.
- *   - Remove the charger (undock) and we boot Alpine too — no button can
- *     wake this SoC from a full power-off, so undocking is the "pick it up
- *     to use it" gesture.  Turning off for storage is a software poweroff.
+ * Controls (all polled, no interrupts):
+ *   - PTT (GPIO91, active-low):
+ *       * short press          -> wake the LCD for ~10s (WATA + charge %)
+ *       * hold >= 2s           -> boot Alpine
+ *   - single-dot key (F3, GPIO90, active-low):
+ *       * hold ~1s alone       -> enter fastboot
+ *       * hold ~1s with PTT    -> reboot to EDL (emergency download)
+ *   - any button press blanks the LEDs immediately as press feedback.
+ *
+ * LEDs (green GPIO69 / red GPIO68, active-high), when idle:
+ *       charging + healthy     -> breathing green
+ *       charging + low battery -> breathing red
+ *       not charging + low     -> steady red
+ *       not charging + healthy -> off
  *
  * Charger presence is read live from the PM8909 SMBB USB charge-path
  * INT_RT_STS register (usb_chgpth_base 0x1300 + 0x10 = 0x1310, USBIN_VALID
@@ -4849,6 +4864,7 @@ void aboot_fastboot_register_commands(void)
  * USBIN pin, so this one bit covers both wake sources.
  * ────────────────────────────────────────────────────────────────────── */
 #define BQ268_GPIO_PTT          91        /* main PTT, active-low          */
+#define BQ268_GPIO_DOT          90        /* F3 single-dot key, active-low */
 #define BQ268_GPIO_LED_RED      68        /* SoC GPIO, active-high         */
 #define BQ268_GPIO_LED_GREEN    69        /* SoC GPIO, active-high         */
 #define BQ268_GPIO_BACKLIGHT    1         /* LCD backlight, active-high    */
@@ -4857,13 +4873,38 @@ void aboot_fastboot_register_commands(void)
 #define USB_IN_VALID_MASK       0x02      /* BIT(1) — USBIN valid          */
 #define BATT_LOW_UV             3400000   /* below this the LED goes red   */
 
-#define CHG_PWM_STEPS           20        /* 1ms/step -> 20ms PWM frame    */
-#define CHG_PTT_HOLD_FRAMES     3         /* ~60ms debounce to boot        */
+#define CHG_PWM_STEPS           20        /* 1ms/step -> ~20ms PWM frame   */
+#define BOOT_HOLD_FRAMES        100       /* PTT hold to boot   (~2.0s)    */
+#define FASTBOOT_HOLD_FRAMES    50        /* dot hold to fastboot (~1.0s)  */
+#define EDL_HOLD_FRAMES         50        /* dot+PTT hold to EDL  (~1.0s)  */
+#define SCREEN_ON_FRAMES        500       /* backlight-on window (~10s)    */
+
+/* Return codes from bq268_charge_mode(). */
+#define BQ_BOOT                 0
+#define BQ_FASTBOOT             1
+#define BQ_EDL                  2
 
 /* gpio_set() writes the whole GPIO_IN_OUT reg; the output-value is bit1,
  * so 2 drives the pin high and 0 drives it low. */
 #define GPIO_HIGH               2
 #define GPIO_LOW                0
+
+/* Logical (upright) canvas.  The ST7735S framebuffer is a 128x160 portrait
+ * panel but the device is used rotated, so we draw into a 160x128 landscape
+ * canvas and map every pixel through a 90° clockwise rotation on the way to
+ * the framebuffer. */
+#define CHG_LW                  160
+#define CHG_LH                  128
+
+#define RGB565_BLACK            0x0000
+#define RGB565_WHITE            0xFFFF
+#define RGB565_GREEN            0x07E0
+#define RGB565_RED              0xF800
+
+extern unsigned font5x12[];               /* dev/fbcon/font5x12.h, 5x12 glyphs */
+extern int mdss_spi_display_update(struct fbcon_config *fb);
+
+static struct fbcon_config *chg_fb;       /* NULL if the panel didn't init */
 
 static int chg_usb_present(void)
 {
@@ -4871,9 +4912,8 @@ static int chg_usb_present(void)
 }
 
 /* LCD backlight is PMIC MPP4 in current-sink mode (mirrors target_backlight_ctrl).
- * Toggle it directly: charge mode blanks the splash, and the PTT-boot exit path
- * restores it so the screen is lit for the kernel handoff instead of staying
- * dark through the Alpine boot. */
+ * Toggle it directly: standby keeps the screen dark, a short PTT press lights it
+ * for the WATA screen, and the PTT-boot exit restores it for the kernel handoff. */
 static void chg_backlight(int on)
 {
 	struct pm8x41_mpp mpp;
@@ -4889,29 +4929,178 @@ static void chg_backlight(int on)
 	}
 }
 
-/* Main PTT is active-low with an internal pull-up: level 0 == held. */
-static int chg_ptt_held(void)
+/* Keys are active-low with an internal pull-up: level 0 == held. */
+static int chg_key_held(uint32_t pin)
 {
-	gpio_tlmm_config(BQ268_GPIO_PTT, 0, GPIO_INPUT, GPIO_PULL_UP,
+	gpio_tlmm_config(pin, 0, GPIO_INPUT, GPIO_PULL_UP,
 			 GPIO_2MA, GPIO_ENABLE);
 	udelay(50);
-	return gpio_status(BQ268_GPIO_PTT) ? 0 : 1;
+	return gpio_status(pin) ? 0 : 1;
 }
 
-void bq268_charge_mode(void)
+static void chg_leds_off(void)
 {
-	int ptt_held = 0;
-	int phase = 0;   /* 0..2*STEPS triangle wave for the breathing pulse */
+	gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
+	gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+}
 
-	/* Kill the LCD backlight so the boot splash goes dark (the ST7735S holds
-	 * its last frame; the backlight is PMIC MPP4).  Restored on the PTT-boot
-	 * exit below so the kernel handoff isn't dark. */
+/* ── Rotated framebuffer drawing (logical landscape -> portrait fb) ── */
+
+static void chg_px(int lx, int ly, uint16_t color)
+{
+	uint16_t *base;
+	int px, py;
+
+	if (!chg_fb || lx < 0 || lx >= CHG_LW || ly < 0 || ly >= CHG_LH)
+		return;
+
+	/* 90° clockwise: physical(px,py) = (CHG_LH-1-ly, lx). */
+	px = (CHG_LH - 1) - ly;
+	py = lx;
+	base = (uint16_t *)chg_fb->base;
+	base[py * chg_fb->stride + px] = color;
+}
+
+static void chg_fill_rect(int lx, int ly, int w, int h, uint16_t color)
+{
+	int x, y;
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+			chg_px(lx + x, ly + y, color);
+}
+
+/* Draw one 5x12 glyph at scale, top-left at logical (lx,ly). */
+static void chg_glyph(int lx, int ly, char ch, uint16_t color, int scale)
+{
+	unsigned idx = (unsigned char)ch * 2;
+	int x, y;
+
+	for (y = 0; y < 12; y++) {
+		unsigned word = font5x12[idx + (y >= 6 ? 1 : 0)];
+		int row = y % 6;
+		for (x = 0; x < 5; x++) {
+			if ((word >> (row * 5 + x)) & 1)
+				chg_fill_rect(lx + x * scale, ly + y * scale,
+					      scale, scale, color);
+		}
+	}
+}
+
+/* Advance per character: 5px glyph + 1px gap, scaled. */
+static int chg_text_width(const char *s, int scale)
+{
+	int n = strlen(s);
+	return n > 0 ? n * 6 * scale - scale : 0;
+}
+
+static void chg_text(int lx, int ly, const char *s, uint16_t color, int scale)
+{
+	for (; *s; s++, lx += 6 * scale)
+		chg_glyph(lx, ly, *s, color, scale);
+}
+
+static void chg_text_center(int ly, const char *s, uint16_t color, int scale)
+{
+	chg_text((CHG_LW - chg_text_width(s, scale)) / 2, ly, s, color, scale);
+}
+
+/* Rough Li-ion state-of-charge from open-circuit-ish voltage.  There is no
+ * fuel gauge on this build, so this is a crude 3.30V..4.20V linear map — good
+ * enough for a coarse bar.  Returns -1 if voltage is unavailable. */
+static int chg_batt_pct(uint32_t uv)
+{
+	int mv = uv / 1000;
+	if (mv <= 0)
+		return -1;
+	if (mv < 3300)
+		mv = 3300;
+	if (mv > 4200)
+		mv = 4200;
+	return (mv - 3300) * 100 / (4200 - 3300);
+}
+
+/* Paint the WATA standby screen and push it to the panel. */
+static void chg_draw_screen(int pct, int low, int charging)
+{
+	char buf[8];
+	int bar_x = 24, bar_y = 66, bar_w = 112, bar_h = 18;
+	int fill_w;
+	uint16_t bar_col = low ? RGB565_RED : RGB565_GREEN;
+
+	(void)charging;
+
+	if (!chg_fb)
+		return;
+
+	chg_fill_rect(0, 0, CHG_LW, CHG_LH, RGB565_BLACK);
+
+	/* Big green wordmark. */
+	chg_text_center(8, "WATA", RGB565_GREEN, 4);
+
+	/* Battery bar: white outline, colour fill proportional to charge. */
+	chg_fill_rect(bar_x, bar_y, bar_w, bar_h, RGB565_WHITE);
+	chg_fill_rect(bar_x + 2, bar_y + 2, bar_w - 4, bar_h - 4, RGB565_BLACK);
+	if (pct >= 0) {
+		fill_w = (bar_w - 4) * pct / 100;
+		chg_fill_rect(bar_x + 2, bar_y + 2, fill_w, bar_h - 4, bar_col);
+		snprintf(buf, sizeof(buf), "%d%%", pct);
+	} else {
+		snprintf(buf, sizeof(buf), "--");
+	}
+	chg_text_center(88, buf, RGB565_WHITE, 2);
+
+	/* Hint line. */
+	chg_text_center(115, "HOLD PTT TO START", RGB565_WHITE, 1);
+
+	mdss_spi_display_update(chg_fb);
+}
+
+/* One ~20ms LED frame: software-PWM breathing (or steady/off) per state.
+ * *phase rides a 0..2*STEPS triangle wave for the breathing envelope. */
+static void chg_led_frame(int pressed, int charging, int low, int *phase)
+{
+	uint32_t pin = 0;
+	int duty = 0;
+
+	if (!pressed) {
+		if (charging) {
+			pin = low ? BQ268_GPIO_LED_RED : BQ268_GPIO_LED_GREEN;
+			duty = (*phase <= CHG_PWM_STEPS)
+					? *phase
+					: (2 * CHG_PWM_STEPS - *phase);
+			*phase = (*phase + 1) % (2 * CHG_PWM_STEPS);
+		} else if (low) {
+			pin = BQ268_GPIO_LED_RED;   /* steady red */
+			duty = CHG_PWM_STEPS;
+		}
+	}
+
+	chg_leds_off();
+	if (pin && duty > 0) {
+		gpio_set(pin, GPIO_HIGH);
+		mdelay(duty);
+		gpio_set(pin, GPIO_LOW);
+		if (duty < CHG_PWM_STEPS)
+			mdelay(CHG_PWM_STEPS - duty);
+	} else {
+		mdelay(CHG_PWM_STEPS);
+	}
+}
+
+int bq268_charge_mode(void)
+{
+	int boot = 0, fast = 0, edl = 0;
+	int phase = 0, ptt_prev = 0;
+	int screen_on = 0, screen_frames = 0;
+
+	chg_fb = fbcon_display();   /* may be NULL if the panel didn't init */
+
+	/* Blank the boot splash (the ST7735S holds its last frame; backlight is
+	 * PMIC MPP4).  Configure the LEDs as driven outputs, initially dark.
+	 * NOTE: gpio_tlmm_config()'s last arg is the output-enable at bit 9 and
+	 * GPIO_DISABLE(=1) is what enables the driver here (kernel writes
+	 * CFG=0x200 for these LEDs); GPIO_ENABLE(=0) leaves the pin un-driven. */
 	chg_backlight(0);
-
-	/* Button backlight off; LEDs as outputs, initially dark.  NOTE: on this
-	 * TLMM gpio_tlmm_config()'s last arg is the output-enable at bit 9 and
-	 * GPIO_DISABLE(=1) is what enables the driver — GPIO_ENABLE(=0) leaves
-	 * the pin un-driven (kernel writes CFG=0x200 for these LEDs). */
 	gpio_tlmm_config(BQ268_GPIO_BACKLIGHT, 0, GPIO_OUTPUT, GPIO_NO_PULL,
 			 GPIO_2MA, GPIO_DISABLE);
 	gpio_set(BQ268_GPIO_BACKLIGHT, GPIO_LOW);
@@ -4919,63 +5108,60 @@ void bq268_charge_mode(void)
 			 GPIO_2MA, GPIO_DISABLE);
 	gpio_tlmm_config(BQ268_GPIO_LED_GREEN, 0, GPIO_OUTPUT, GPIO_NO_PULL,
 			 GPIO_2MA, GPIO_DISABLE);
-	gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
-	gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+	chg_leds_off();
 
-	dprintf(INFO, "bq268: entering off-mode charge loop\n");
+	dprintf(INFO, "bq268: entering off-mode charge/standby loop\n");
 
 	while (1) {
 		uint32_t vbat = pm8x41_get_batt_voltage();   /* uV, 0 if unavail */
 		int low = (vbat != 0 && vbat < BATT_LOW_UV);
+		int charging = chg_usb_present();
+		int ptt = chg_key_held(BQ268_GPIO_PTT);
+		int dot = chg_key_held(BQ268_GPIO_DOT);
+		int pressed = ptt || dot;
 
-		/* Charger removed -> boot Alpine.  This board has no button that
-		 * can wake the SoC from a full power-off (the power switch is a
-		 * plain SoC GPIO), so undocking is the natural "pick it up to use
-		 * it" gesture: lifting the device off the cradle powers it up.
-		 * Turning it off for storage is a software poweroff from Alpine. */
-		if (!chg_usb_present()) {
-			gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
-			gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
-			chg_backlight(1);   /* restore LCD for the boot */
-			dprintf(INFO, "bq268: charger removed -> booting\n");
-			return;
-		}
-
-		/* PTT held across a few frames -> boot Alpine normally. */
-		if (chg_ptt_held()) {
-			if (++ptt_held >= CHG_PTT_HOLD_FRAMES) {
-				gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
-				gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
-				chg_backlight(1);   /* restore LCD for the boot */
+		/* Action state machine (combos win over single keys). */
+		if (dot && ptt) {
+			boot = 0; fast = 0;
+			if (++edl >= EDL_HOLD_FRAMES) {
+				chg_leds_off();
+				dprintf(INFO, "bq268: dot+PTT -> EDL\n");
+				return BQ_EDL;
+			}
+		} else if (dot) {
+			boot = 0; edl = 0;
+			if (++fast >= FASTBOOT_HOLD_FRAMES) {
+				chg_leds_off();
+				dprintf(INFO, "bq268: dot -> fastboot\n");
+				return BQ_FASTBOOT;
+			}
+		} else if (ptt) {
+			fast = 0; edl = 0;
+			/* Rising edge of a lone PTT press wakes the screen. */
+			if (!ptt_prev) {
+				chg_draw_screen(chg_batt_pct(vbat), low, charging);
+				chg_backlight(1);
+				screen_on = 1;
+				screen_frames = 0;
+			}
+			if (++boot >= BOOT_HOLD_FRAMES) {
+				chg_leds_off();
+				chg_backlight(1);   /* lit for the kernel handoff */
 				dprintf(INFO, "bq268: PTT held -> booting\n");
-				return;
+				return BQ_BOOT;
 			}
 		} else {
-			ptt_held = 0;
+			boot = 0; fast = 0; edl = 0;
+		}
+		ptt_prev = ptt;
+
+		/* Auto-sleep the backlight after the wake window. */
+		if (screen_on && ++screen_frames >= SCREEN_ON_FRAMES) {
+			chg_backlight(0);
+			screen_on = 0;
 		}
 
-		if (low) {
-			/* Steady red; one frame of delay to keep polling cadence. */
-			gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
-			gpio_set(BQ268_GPIO_LED_RED, GPIO_HIGH);
-			mdelay(CHG_PWM_STEPS);
-		} else {
-			/* Green breathing via software PWM.  duty rides a triangle
-			 * wave: full up/down sweep is 2*STEPS frames * 20ms ≈ 0.8s. */
-			int duty = (phase <= CHG_PWM_STEPS)
-					? phase
-					: (2 * CHG_PWM_STEPS - phase);
-			gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
-			if (duty > 0) {
-				gpio_set(BQ268_GPIO_LED_GREEN, GPIO_HIGH);
-				mdelay(duty);
-			}
-			if (duty < CHG_PWM_STEPS) {
-				gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
-				mdelay(CHG_PWM_STEPS - duty);
-			}
-			phase = (phase + 1) % (2 * CHG_PWM_STEPS);
-		}
+		chg_led_frame(pressed, charging, low, &phase);
 	}
 }
 #endif /* WITH_BQ268_CHARGE_MODE */
@@ -5144,8 +5330,20 @@ normal_boot:
 		uint8_t chg_pon = pm8x41_get_pon_reason();
 		if (pm8x41_get_is_cold_boot() &&
 		    !(chg_pon & HARD_RST) && !(chg_pon & KPDPWR_N) &&
-		    ((chg_pon & USB_CHG) || (chg_pon & DC_CHG)))
-			bq268_charge_mode();
+		    ((chg_pon & USB_CHG) || (chg_pon & DC_CHG))) {
+			switch (bq268_charge_mode()) {
+			case BQ_FASTBOOT:
+				boot_into_fastboot = true;
+				break;
+			case BQ_EDL:
+				reboot_device(EMERGENCY_DLOAD);
+				dprintf(CRITICAL, "bq268: EDL reboot failed\n");
+				boot_into_fastboot = true;
+				break;
+			default:        /* BQ_BOOT: fall through to normal boot */
+				break;
+			}
+		}
 	}
 #endif
 	if (!boot_into_fastboot)

@@ -60,6 +60,13 @@
 #include <image_verify.h>
 #include <decompress.h>
 #include <platform/timer.h>
+#if WITH_BQ268_CHARGE_MODE
+#include <pm8x41.h>
+#include <pm8x41_hw.h>
+#include <pm8x41_adc.h>
+#include <platform/gpio.h>
+#include <gpio.h>
+#endif
 #include <sys/types.h>
 #if USE_RPMB_FOR_DEVINFO
 #include <rpmb.h>
@@ -4820,6 +4827,159 @@ void aboot_fastboot_register_commands(void)
 #endif
 }
 
+#if WITH_BQ268_CHARGE_MODE
+/* ──────────────────────────────────────────────────────────────────────
+ * BQ268 off-mode charge indicator.
+ *
+ * The kernel arms the PON_USB_CHG / PON_DC_CHG power-on triggers at
+ * shutdown, so inserting a charger while the device is off cold-boots the
+ * SoC straight into aboot (PON reason 0x10, cold=1).  Rather than boot
+ * Alpine, we run this low-power loop: a slow green breathing pulse while
+ * charging, steady red when the battery is low, LCD backlight off.
+ *
+ *   - Hold the main PTT (GPIO91, active-low) to break out and boot Alpine.
+ *   - Remove the charger (undock) and we boot Alpine too — no button can
+ *     wake this SoC from a full power-off, so undocking is the "pick it up
+ *     to use it" gesture.  Turning off for storage is a software poweroff.
+ *
+ * Charger presence is read live from the PM8909 SMBB USB charge-path
+ * INT_RT_STS register (usb_chgpth_base 0x1300 + 0x10 = 0x1310, USBIN_VALID
+ * = BIT(1)) — the same bit the kernel's qpnp-linear-charger reads.  This
+ * PM8909 build has no DC charge-path peripheral; the cradle's DC feeds the
+ * USBIN pin, so this one bit covers both wake sources.
+ * ────────────────────────────────────────────────────────────────────── */
+#define BQ268_GPIO_PTT          91        /* main PTT, active-low          */
+#define BQ268_GPIO_LED_RED      68        /* SoC GPIO, active-high         */
+#define BQ268_GPIO_LED_GREEN    69        /* SoC GPIO, active-high         */
+#define BQ268_GPIO_BACKLIGHT    1         /* LCD backlight, active-high    */
+
+#define USB_CHGPTH_INT_RT_STS   0x1310    /* PM8909 SMBB USB path RT status */
+#define USB_IN_VALID_MASK       0x02      /* BIT(1) — USBIN valid          */
+#define BATT_LOW_UV             3400000   /* below this the LED goes red   */
+
+#define CHG_PWM_STEPS           20        /* 1ms/step -> 20ms PWM frame    */
+#define CHG_PTT_HOLD_FRAMES     3         /* ~60ms debounce to boot        */
+
+/* gpio_set() writes the whole GPIO_IN_OUT reg; the output-value is bit1,
+ * so 2 drives the pin high and 0 drives it low. */
+#define GPIO_HIGH               2
+#define GPIO_LOW                0
+
+static int chg_usb_present(void)
+{
+	return (pm8x41_reg_read(USB_CHGPTH_INT_RT_STS) & USB_IN_VALID_MASK) ? 1 : 0;
+}
+
+/* LCD backlight is PMIC MPP4 in current-sink mode (mirrors target_backlight_ctrl).
+ * Toggle it directly: charge mode blanks the splash, and the PTT-boot exit path
+ * restores it so the screen is lit for the kernel handoff instead of staying
+ * dark through the Alpine boot. */
+static void chg_backlight(int on)
+{
+	struct pm8x41_mpp mpp;
+	mpp.base = PM8x41_MMP4_BASE;
+	mpp.vin  = MPP_VIN0;
+	mpp.mode = MPP_HIGH;
+	if (on) {
+		pm8x41_reg_write(mpp.base + MPP_MODE_CTL, 0x61);  /* current sink   */
+		pm8x41_reg_write(mpp.base + 0x4C, 7);             /* 40mA max sink  */
+		pm8x41_enable_mpp(&mpp, MPP_ENABLE);
+	} else {
+		pm8x41_enable_mpp(&mpp, MPP_DISABLE);
+	}
+}
+
+/* Main PTT is active-low with an internal pull-up: level 0 == held. */
+static int chg_ptt_held(void)
+{
+	gpio_tlmm_config(BQ268_GPIO_PTT, 0, GPIO_INPUT, GPIO_PULL_UP,
+			 GPIO_2MA, GPIO_ENABLE);
+	udelay(50);
+	return gpio_status(BQ268_GPIO_PTT) ? 0 : 1;
+}
+
+void bq268_charge_mode(void)
+{
+	int ptt_held = 0;
+	int phase = 0;   /* 0..2*STEPS triangle wave for the breathing pulse */
+
+	/* Kill the LCD backlight so the boot splash goes dark (the ST7735S holds
+	 * its last frame; the backlight is PMIC MPP4).  Restored on the PTT-boot
+	 * exit below so the kernel handoff isn't dark. */
+	chg_backlight(0);
+
+	/* Button backlight off; LEDs as outputs, initially dark.  NOTE: on this
+	 * TLMM gpio_tlmm_config()'s last arg is the output-enable at bit 9 and
+	 * GPIO_DISABLE(=1) is what enables the driver — GPIO_ENABLE(=0) leaves
+	 * the pin un-driven (kernel writes CFG=0x200 for these LEDs). */
+	gpio_tlmm_config(BQ268_GPIO_BACKLIGHT, 0, GPIO_OUTPUT, GPIO_NO_PULL,
+			 GPIO_2MA, GPIO_DISABLE);
+	gpio_set(BQ268_GPIO_BACKLIGHT, GPIO_LOW);
+	gpio_tlmm_config(BQ268_GPIO_LED_RED, 0, GPIO_OUTPUT, GPIO_NO_PULL,
+			 GPIO_2MA, GPIO_DISABLE);
+	gpio_tlmm_config(BQ268_GPIO_LED_GREEN, 0, GPIO_OUTPUT, GPIO_NO_PULL,
+			 GPIO_2MA, GPIO_DISABLE);
+	gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
+	gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+
+	dprintf(INFO, "bq268: entering off-mode charge loop\n");
+
+	while (1) {
+		uint32_t vbat = pm8x41_get_batt_voltage();   /* uV, 0 if unavail */
+		int low = (vbat != 0 && vbat < BATT_LOW_UV);
+
+		/* Charger removed -> boot Alpine.  This board has no button that
+		 * can wake the SoC from a full power-off (the power switch is a
+		 * plain SoC GPIO), so undocking is the natural "pick it up to use
+		 * it" gesture: lifting the device off the cradle powers it up.
+		 * Turning it off for storage is a software poweroff from Alpine. */
+		if (!chg_usb_present()) {
+			gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
+			gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+			chg_backlight(1);   /* restore LCD for the boot */
+			dprintf(INFO, "bq268: charger removed -> booting\n");
+			return;
+		}
+
+		/* PTT held across a few frames -> boot Alpine normally. */
+		if (chg_ptt_held()) {
+			if (++ptt_held >= CHG_PTT_HOLD_FRAMES) {
+				gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
+				gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+				chg_backlight(1);   /* restore LCD for the boot */
+				dprintf(INFO, "bq268: PTT held -> booting\n");
+				return;
+			}
+		} else {
+			ptt_held = 0;
+		}
+
+		if (low) {
+			/* Steady red; one frame of delay to keep polling cadence. */
+			gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+			gpio_set(BQ268_GPIO_LED_RED, GPIO_HIGH);
+			mdelay(CHG_PWM_STEPS);
+		} else {
+			/* Green breathing via software PWM.  duty rides a triangle
+			 * wave: full up/down sweep is 2*STEPS frames * 20ms ≈ 0.8s. */
+			int duty = (phase <= CHG_PWM_STEPS)
+					? phase
+					: (2 * CHG_PWM_STEPS - phase);
+			gpio_set(BQ268_GPIO_LED_RED, GPIO_LOW);
+			if (duty > 0) {
+				gpio_set(BQ268_GPIO_LED_GREEN, GPIO_HIGH);
+				mdelay(duty);
+			}
+			if (duty < CHG_PWM_STEPS) {
+				gpio_set(BQ268_GPIO_LED_GREEN, GPIO_LOW);
+				mdelay(CHG_PWM_STEPS - duty);
+			}
+			phase = (phase + 1) % (2 * CHG_PWM_STEPS);
+		}
+	}
+}
+#endif /* WITH_BQ268_CHARGE_MODE */
+
 void aboot_init(const struct app_descriptor *app)
 {
 	unsigned reboot_mode = 0;
@@ -4972,6 +5132,22 @@ void aboot_init(const struct app_descriptor *app)
 #endif
 
 normal_boot:
+#if WITH_BQ268_CHARGE_MODE
+	/* Enter the charge indicator only on a charger-caused cold boot.  We must
+	 * NOT reuse target_pause_for_battery_charge(): it also returns true for
+	 * CBLPWR_N, which on this board is tied to the always-present battery, so
+	 * it fires on every cold boot (battery insert, etc.) — which would drop a
+	 * normal power-up into charge mode (and, with no USB, an instant
+	 * shutdown).  Gate strictly on the USB/DC charger wake bits, no power key,
+	 * no reset.  Never on the fastboot/recovery paths. */
+	if (!boot_into_fastboot && !boot_into_recovery) {
+		uint8_t chg_pon = pm8x41_get_pon_reason();
+		if (pm8x41_get_is_cold_boot() &&
+		    !(chg_pon & HARD_RST) && !(chg_pon & KPDPWR_N) &&
+		    ((chg_pon & USB_CHG) || (chg_pon & DC_CHG)))
+			bq268_charge_mode();
+	}
+#endif
 	if (!boot_into_fastboot)
 	{
 		if (target_is_emmc_boot())

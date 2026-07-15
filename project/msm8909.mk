@@ -19,6 +19,10 @@ DEFINES += ENABLE_DISPLAY=1
 DEFINES += DISPLAY_SPLASH_SCREEN=1
 endif
 
+# BQ268 off-mode charge indicator: cold-boot on charger insert runs a
+# low-power LED charge loop instead of booting (hold PTT to boot).
+DEFINES += WITH_BQ268_CHARGE_MODE=1
+
 ifeq ($(VERIFIED_BOOT),1)
 ENABLE_SECAPP_LOADER := 1
 ENABLE_RPMB_SUPPORT := 1

@@ -4853,8 +4853,7 @@ void aboot_fastboot_register_commands(void)
  *       * short press          -> wake the LCD for ~10s (WATA + charge %)
  *       * hold >= 2s           -> boot Alpine
  *   - single-dot key (F3, GPIO90, active-low):
- *       * hold ~1s alone       -> enter fastboot
- *       * hold ~1s with PTT    -> reboot to EDL (emergency download)
+ *       * hold ~1s             -> enter fastboot
  *   - any button press blanks the LEDs immediately as press feedback.
  *
  * LEDs (green GPIO69 / red GPIO68, active-high), when idle:
@@ -4882,13 +4881,11 @@ void aboot_fastboot_register_commands(void)
 #define CHG_PWM_STEPS           20        /* 1ms/step -> ~20ms PWM frame   */
 #define BOOT_HOLD_FRAMES        100       /* PTT hold to boot   (~2.0s)    */
 #define FASTBOOT_HOLD_FRAMES    50        /* dot hold to fastboot (~1.0s)  */
-#define EDL_HOLD_FRAMES         50        /* dot+PTT hold to EDL  (~1.0s)  */
 #define SCREEN_ON_FRAMES        500       /* backlight-on window (~10s)    */
 
 /* Return codes from bq268_charge_mode(). */
 #define BQ_BOOT                 0
 #define BQ_FASTBOOT             1
-#define BQ_EDL                  2
 
 /* gpio_set() writes the whole GPIO_IN_OUT reg; the output-value is bit1,
  * so 2 drives the pin high and 0 drives it low. */
@@ -5103,32 +5100,19 @@ static void bq268_edl_diag(void)
 	chg_backlight(1);
 	edl_diag_y = 2;
 
-	edl_diag_line("EDL DIAG armv8=%d", is_scm_armv8_support(), 0);
-	ret = is_scm_call_available(SCM_SVC_BOOT_DIAG, SCM_DLOAD_CMD_DIAG);
-	edl_diag_line("dload avail=%d", (uint32_t)ret, 0);
-	edl_diag_line("tcsr0=%08x", scm_tcsr_boot_misc_read(), 0);
-	ret = scm_call2_atomic(SCM_SVC_BOOT_DIAG, SCM_DLOAD_CMD_DIAG,
-			       SCM_EDLOAD_VAL, 0);
-	edl_diag_line("tz call=%d", (uint32_t)ret, 0);
-	edl_diag_line("tcsr1=%08x", scm_tcsr_boot_misc_read(), 0);
+	/* Experiment 3: MINIMAL EDL path.  Experiments 1+2 proved the cookie
+	 * write works (scm_io_write ret 0, TCSR reads back 0x1), the PON warm
+	 * reset fires (screen goes dark, no 'NO RESET' marker) — yet PBL does
+	 * not enumerate EDL.  The kernel's proven path differs only in what it
+	 * DOESN'T do around the reset, so drop everything optional:
+	 * no set_download_mode / scm_disable_sdi (its WDOG_DEBUG_DISABLE TZ
+	 * call may disqualify the dload cookie), no PMIC-arbiter halt.
+	 * Cookie + warm-reset config + PS_HOLD drop, nothing else. */
 	ret = scm_io_write(TCSR_BOOT_MISC_DETECT, SCM_EDLOAD_VAL);
 	edl_diag_line("io write=%d", (uint32_t)ret, 0);
-	edl_diag_line("tcsr2=%08x", scm_tcsr_boot_misc_read(), 0);
-
-	/* Now replay reboot_device(EMERGENCY_DLOAD) step by step with a
-	 * marker before each call, so a wedge freezes the screen at the
-	 * guilty step.  Sequence mirrors platform/msm_shared/reboot.c. */
-	mdelay(2000);
-	ret = set_download_mode(EMERGENCY_DLOAD);
-	edl_diag_line("dl mode=%d", (uint32_t)ret, 0);
+	edl_diag_line("tcsr=%08x", scm_tcsr_boot_misc_read(), 0);
 	pmic_reset_configure(PON_PSHOLD_WARM_RESET);
 	edl_diag_line("pon warm ok", 0, 0);
-	ret = is_scm_call_available(SCM_SVC_PWR, SCM_IO_DISABLE_PMIC_ARBITER);
-	edl_diag_line("arb avail=%d", (uint32_t)ret, 0);
-	if (ret > 0) {
-		ret = scm_halt_pmic_arbiter();
-		edl_diag_line("arb halt=%d", (uint32_t)ret, 0);
-	}
 	edl_diag_line("PS_HOLD drop...", 0, 0);
 	mdelay(100);
 	writel(0x00, MPM2_MPM_PS_HOLD);
@@ -5154,8 +5138,7 @@ static void chg_draw_dot_hint(void)
 
 	chg_fill_rect(0, 0, CHG_LW, CHG_LH, RGB565_BLACK);
 	chg_text_center(8, "WATA", RGB565_GREEN, 4);
-	chg_text_center(85, "hold for fastboot", RGB565_WHITE, 1);
-	chg_text_center(102, "(+PTT for EDL)", RGB565_WHITE, 1);
+	chg_text_center(92, "hold for fastboot", RGB565_WHITE, 1);
 	mdss_spi_display_update(chg_fb);
 }
 
@@ -5193,7 +5176,7 @@ static void chg_led_frame(int pressed, int charging, int low, int *phase)
 
 int bq268_charge_mode(void)
 {
-	int boot = 0, fast = 0, edl = 0;
+	int boot = 0, fast = 0;
 	int phase = 0, ptt_prev = 0, dot_prev = 0;
 	int screen_on = 0, screen_frames = 0;
 	int ptt_armed = 1;   /* 0 while a PTT press from before entry persists */
@@ -5249,16 +5232,12 @@ int bq268_charge_mode(void)
 			screen_frames = 0;
 		}
 
-		/* Action state machine (combos win over single keys). */
-		if (dot && ptt) {
-			boot = 0; fast = 0;
-			if (++edl >= EDL_HOLD_FRAMES) {
-				chg_leds_off();
-				dprintf(INFO, "bq268: dot+PTT -> EDL\n");
-				return BQ_EDL;
-			}
-		} else if (dot) {
-			boot = 0; edl = 0;
+		/* Action state machine.  (dot+PTT used to arm an EDL reboot;
+		 * removed — PBL never brings up EDL USB from an aboot-initiated
+		 * warm reset, see CLAUDE.md "EDL from aboot".  A dot press now
+		 * wins over PTT.) */
+		if (dot) {
+			boot = 0;
 			if (++fast >= FASTBOOT_HOLD_FRAMES) {
 				chg_leds_off();
 				/* Show a fastboot screen and light the panel — this
@@ -5276,7 +5255,7 @@ int bq268_charge_mode(void)
 				return BQ_FASTBOOT;
 			}
 		} else if (ptt) {
-			fast = 0; edl = 0;
+			fast = 0;
 			/* Rising edge of a lone PTT press wakes the screen. */
 			if (!ptt_prev) {
 				chg_draw_screen(chg_batt_pct(vbat), low, charging);
@@ -5291,7 +5270,7 @@ int bq268_charge_mode(void)
 				return BQ_BOOT;
 			}
 		} else {
-			boot = 0; fast = 0; edl = 0;
+			boot = 0; fast = 0;
 		}
 		if (!ptt)
 			ptt_armed = 1;
@@ -5488,12 +5467,6 @@ normal_boot:
 		    chg_key_held(BQ268_GPIO_PTT)) {
 			switch (bq268_charge_mode()) {
 			case BQ_FASTBOOT:
-				boot_into_fastboot = true;
-				break;
-			case BQ_EDL:
-				bq268_edl_diag();
-				reboot_device(EMERGENCY_DLOAD);
-				dprintf(CRITICAL, "bq268: EDL reboot failed\n");
 				boot_into_fastboot = true;
 				break;
 			default:        /* BQ_BOOT: fall through to normal boot */

@@ -317,6 +317,38 @@ uv run tools/usb_diag.py --flash-aboot ../bq268-aboot/build-msm8909/aboot_signed
 `e` → `G` → `F aboot` (verified write with readback SHA-256), and `--confirm`
 answers the destructive-write gate so it runs unattended.
 
+### EDL from aboot: attempted, does not work (2026-07-18)
+
+We tried to add an "enter EDL" action to the standby/boot menu (dot+PTT) so
+aboot could reach `05c6:9008` without Alpine. **Removed after three failed
+experiments** — what we learned (via on-LCD diagnostics, `bq268_edl_diag()`):
+
+- **TZ does not implement `SCM_DLOAD_CMD`**: `is_scm_call_available(BOOT,
+  DLOAD_CMD)` = 0 and the call itself returns −1 without touching TCSR. So
+  CAF LK's default `scm_dload_mode()` path (used when TZ advertises the call)
+  was always a silent no-op here → clean warm reset straight back into a
+  normal boot.
+- **The cookie write itself works from LK**: `scm_io_write(TCSR_BOOT_MISC_DETECT
+  (0x193D100), 0x01)` returns 0 and reads back `0x00000001` — the same
+  register/value the kernel's proven `reboot-edl` uses.
+- **The warm reset fires** (`pmic_reset_configure(PON_PSHOLD_WARM_RESET)` +
+  PS_HOLD drop — screen goes dark, each step confirmed by an LCD marker), and
+  this was tried both from the standby loop and from live fastboot (`fastboot
+  oem edl`), with and without `scm_disable_sdi()`/PMIC-arbiter halt.
+- **Outcome every time: device dark, no 9008, no fastboot, no gadget — battery
+  pull required.** PBL evidently does not bring up EDL USB after an
+  aboot-initiated warm reset, even with the correct cookie set, while the
+  identical cookie+warm-reset from the running kernel (`reboot-edl`) works
+  every time. Root cause unknown — plausibly PBL needs state that only exists
+  after the kernel's USB/PHY teardown, or the PON warm-reset config LK writes
+  differs subtly from the kernel's qpnp-pon path.
+
+Residue kept in-tree: `fastboot oem edl` still runs the **minimal**
+instrumented attempt (cookie write → warm-reset config → PS_HOLD, one LCD
+marker per step) for future experiments; it is not in any menu. EDL entry for
+flashing remains: boot Alpine → `reboot-edl` (or serial console fallback, see
+`../CLAUDE.md`).
+
 ## Binary Comparison (Stock vs Rebuilt)
 
 ### Function-level Matching (via `tools/compare_functions.py`)

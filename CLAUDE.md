@@ -349,6 +349,57 @@ marker per step) for future experiments; it is not in any menu. EDL entry for
 flashing remains: boot Alpine → `reboot-edl` (or serial console fallback, see
 `../CLAUDE.md`).
 
+**Why we wanted it, and why stopping is OK:** EDL-in-aboot was meant as a
+backstop for recovering a wedged device without a working Linux. But the only
+partition that actually *needs* EDL is aboot itself — everything else is
+flashable from fastboot, and fastboot is reachable from the standby menu
+(dot-hold) without Linux. The true brick risk is a bad aboot flash; the better
+mitigation for that is keeping a known-good build in the **`abootbak`**
+partition (flash it with the EDL console: `F abootbak`) so SBL's fallback can
+rescue a corrupt aboot.
+
+**If ever revisited — highest-confidence next experiments, in order:**
+
+1. **Dump the PMIC PON/S2-reset config both ways.** From Alpine immediately
+   after `pmic_reset_configure(PON_PSHOLD_WARM_RESET)` would have run vs.
+   after the kernel's own qpnp-pon warm-reset config: read the PON
+   `PS_HOLD_RST_CTL`/`RESET_CTL` registers (spmi via kernel regmap debugfs)
+   and diff. LK's "warm reset" possibly isn't the same S2 configuration the
+   kernel writes — the one remaining unexplored difference.
+2. **Have the kernel do the cookie, aboot do only the reset.** Boot Alpine,
+   `scm_io_write(TCSR, 1)` from the kernel (a trivial module or the debugfs
+   scm interface), then reboot *normally* into aboot and let `fastboot oem
+   edl` drop PS_HOLD without touching anything. Separates "who wrote the
+   cookie" from "who initiated the reset".
+3. **Try the reset from earlier in aboot** (before target_init/qseecom): TZ
+   state at reset time may matter — the kernel resets long after full TZ
+   handoff (milestone call), aboot resets pre-milestone.
+
+### Open question: USB-powered boot lands in fastboot (2026-07-18)
+
+Observed: battery re-insert **with USB attached** boots straight into
+fastboot — no standby menu, no Alpine. The code narrows it to three inputs
+(`aboot_init`): the F3/F6 key check, `check_hard_reboot_mode()`
+(PON_SOFT_RB_SPARE bits [7:2], scrubbed each boot), and the standby-menu gate
+(needs `pm8x41_get_is_cold_boot()` + charger PON bits — with USB keeping the
+PMIC powered through a battery swap, the boot may not read as cold, which
+explains the missing menu).
+
+**Highest-confidence experiments, in order:**
+
+1. **Repeat the battery-restore twice in a row.** Stale PON_SOFT_RB_SPARE can
+   only fire once (scrub-on-read); F6 leakage fires every time. One data
+   point, no build needed.
+2. **Prime suspect: KEY_F6 (GPIO112, active-high, pull-down) reading high
+   whenever VBUS is present** (leakage/shared net with charger detect). Would
+   also make the F3+F6 dload combo reachable with just F3 whenever docked.
+   Confirm with an instrumented build that draws PON reason, cold-boot flag,
+   SOFT_RB_SPARE (pre-scrub), and the raw GPIO112 level on the fastboot
+   screen (or a `fastboot oem` var).
+3. **If confirmed:** ignore F6 while `chg_usb_present()`, or drop F6 from the
+   boot-time fastboot trigger entirely — fastboot stays reachable via the
+   standby menu.
+
 ## Binary Comparison (Stock vs Rebuilt)
 
 ### Function-level Matching (via `tools/compare_functions.py`)

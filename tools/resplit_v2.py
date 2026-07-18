@@ -35,7 +35,7 @@ LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
 ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
 SYMBOL_TABLE = os.path.join(REPO_ROOT, "decompiled_v2", "stock_symbol_table.json")
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
-ABOOT_BIN = os.path.join(REPO_ROOT, "origs/aboot.bin")
+ABOOT_BIN = os.environ.get("ABOOT_BIN", os.path.join(REPO_ROOT, "..", "edl-dump", "aboot.bin"))
 OUTPUT_DIR = os.path.join(REPO_ROOT, "decompiled_v2")
 
 

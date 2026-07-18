@@ -16,7 +16,7 @@ from collections import defaultdict
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORRELATION = os.path.join(REPO_ROOT, "decompiled_v2/correlation.json")
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
-ABOOT_BIN = os.path.join(REPO_ROOT, "origs/aboot.bin")
+ABOOT_BIN = os.environ.get("ABOOT_BIN", os.path.join(REPO_ROOT, "..", "edl-dump", "aboot.bin"))
 ABOOT_C = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/aboot.c")
 OUTPUT = os.path.join(REPO_ROOT, "decompiled_v2/correlation_enhanced.json")
 BASE_ADDR = 0x8f600000

@@ -377,8 +377,10 @@ def main():
     parser = argparse.ArgumentParser(
         description='Sign rebuilt LK ELF for MSM8909 SBL1')
     parser.add_argument('--stock',
-                        default=os.path.join(repo_root,
-                                             'origs/aboot.bin'))
+                        default=os.environ.get(
+                            'ABOOT_BIN',
+                            os.path.join(repo_root, '..', 'edl-dump',
+                                         'aboot.bin')))
     parser.add_argument('--input',
                         default=os.path.join(repo_root,
                                              'build-msm8909/emmc_appsboot.mbn'))

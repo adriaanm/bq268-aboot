@@ -29,7 +29,7 @@ LK_BUILD = os.environ.get("LK_BUILD", os.path.join(
 ELF_PATH = os.path.join(LK_BUILD, "build-msm8909/lk")
 LK_SRC = LK_BUILD
 FUNCTIONS_JSON = os.path.join(REPO_ROOT, "archive/decompiled_aboot_src/functions.json")
-ABOOT_BIN = os.path.join(REPO_ROOT, "origs/aboot.bin")
+ABOOT_BIN = os.environ.get("ABOOT_BIN", os.path.join(REPO_ROOT, "..", "edl-dump", "aboot.bin"))
 BASE_ADDR = 0x8f600000
 
 def load_segment(path):

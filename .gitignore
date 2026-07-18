@@ -15,3 +15,5 @@ archive/
 .DS_Store
 __pycache__/
 tools/gcc48-wrapper/
+compile_commands.json
+build-clangd/

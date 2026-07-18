@@ -296,10 +296,26 @@ How it works (see `tools/mac-build.sh` + `tools/container-build.sh`):
   binfmt active the `tools/gcc48-wrapper/` shims are unnecessary).
 
 ### Build Output
-- `build-msm8909/aboot_signed.bin` — Qualcomm-format signed ELF for flashing (`fastboot flash aboot aboot_signed.bin`)
+- `build-msm8909/aboot_signed.bin` — Qualcomm-format signed ELF for flashing (see **Flashing aboot** below)
 - `build-msm8909/emmc_appsboot.mbn` — raw stripped ELF (intermediate, for debugging)
 - `build-msm8909/lk` — unstripped ELF with debug symbols (for nm, addr2line, objdump)
 - `build-msm8909/lk.bin` — raw binary
+
+### Flashing aboot (EDL — `fastboot flash aboot` does NOT work)
+
+**`fastboot flash aboot` does not work on this device.** Use our own EDL flasher
+in `../bq268-edl-diag/` instead (full instructions in `../CLAUDE.md`, Learnings
+log "Flash aboot fully non-interactively"):
+
+```bash
+ssh bq268 reboot-edl        # device enters raw PBL/Sahara (05c6:9008)
+cd ../bq268-edl-diag
+uv run tools/usb_diag.py --flash-aboot ../bq268-aboot/build-msm8909/aboot_signed.bin --confirm
+```
+
+`--flash-aboot` uploads the console programmer via Sahara, scripts
+`e` → `G` → `F aboot` (verified write with readback SHA-256), and `--confirm`
+answers the destructive-write gate so it runs unattended.
 
 ## Binary Comparison (Stock vs Rebuilt)
 

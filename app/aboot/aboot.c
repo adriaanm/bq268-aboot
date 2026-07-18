@@ -4972,8 +4972,14 @@ static void chg_fill_rect(int lx, int ly, int w, int h, uint16_t color)
 /* Draw one 5x12 glyph at scale, top-left at logical (lx,ly). */
 static void chg_glyph(int lx, int ly, char ch, uint16_t color, int scale)
 {
-	unsigned idx = (unsigned char)ch * 2;
+	/* font5x12[] covers printable ASCII only, 2 words per glyph, table
+	 * starting at ' ' (32) — same indexing as fbcon_putc(). */
+	unsigned idx;
 	int x, y;
+
+	if (ch < 32 || ch > 127)
+		ch = '?';
+	idx = ((unsigned char)ch - 32) * 2;
 
 	for (y = 0; y < 12; y++) {
 		unsigned word = font5x12[idx + (y >= 6 ? 1 : 0)];

@@ -17,3 +17,11 @@ __pycache__/
 tools/gcc48-wrapper/
 compile_commands.json
 build-clangd/
+
+# Editor / local tooling state
+.claude/settings.local.json
+.cache/
+.venv/
+
+# Derived analysis output (regenerate from tools/)
+comparison_report.md

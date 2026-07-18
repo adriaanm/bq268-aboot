@@ -1321,6 +1321,13 @@ static uint32_t scm_io_read(addr_t address)
 	return ret;
 }
 
+/* BQ268: expose the TCSR dload-cookie register for the EDL on-screen
+ * diagnostics in aboot.c (scm_io_read itself is static). */
+uint32_t scm_tcsr_boot_misc_read(void)
+{
+	return scm_io_read(TCSR_BOOT_MISC_DETECT);
+}
+
 uint32_t scm_io_write(uint32_t address, uint32_t val)
 {
 	uint32_t ret;

@@ -5061,6 +5061,57 @@ static void chg_draw_screen(int pct, int low, int charging)
 	mdss_spi_display_update(chg_fb);
 }
 
+/* ── EDL cookie diagnostics ──
+ * The dot+PTT EDL path has failed two different ways on-device (TZ
+ * SCM_DLOAD_CMD: clean reset but no 9008; direct scm_io_write: wedge).
+ * Before the next attempt, paint every probe/call result to the LCD one
+ * line at a time — if a call wedges the SoC, the screen freezes with
+ * everything up to that call still visible. */
+extern uint32_t scm_tcsr_boot_misc_read(void);
+#define SCM_SVC_BOOT_DIAG      0x1
+#define SCM_DLOAD_CMD_DIAG     0x10
+#define SCM_EDLOAD_VAL         0x01
+
+static int edl_diag_y;
+
+static void edl_diag_line(const char *fmt, uint32_t a, uint32_t b)
+{
+	char line[28];
+	snprintf(line, sizeof(line), fmt, a, b);
+	chg_text(2, edl_diag_y, line, RGB565_WHITE, 1);
+	edl_diag_y += 14;
+	mdss_spi_display_update(chg_fb);
+	dprintf(INFO, "bq268 edl-diag: %s\n", line);
+}
+
+static void bq268_edl_diag(void)
+{
+	int ret;
+
+	if (!chg_fb)
+		chg_fb = fbcon_display();
+	if (!chg_fb)
+		return;
+
+	chg_fill_rect(0, 0, CHG_LW, CHG_LH, RGB565_BLACK);
+	chg_backlight(1);
+	edl_diag_y = 2;
+
+	edl_diag_line("EDL DIAG armv8=%d", is_scm_armv8_support(), 0);
+	ret = is_scm_call_available(SCM_SVC_BOOT_DIAG, SCM_DLOAD_CMD_DIAG);
+	edl_diag_line("dload avail=%d", (uint32_t)ret, 0);
+	edl_diag_line("tcsr0=%08x", scm_tcsr_boot_misc_read(), 0);
+	ret = scm_call2_atomic(SCM_SVC_BOOT_DIAG, SCM_DLOAD_CMD_DIAG,
+			       SCM_EDLOAD_VAL, 0);
+	edl_diag_line("tz call=%d", (uint32_t)ret, 0);
+	edl_diag_line("tcsr1=%08x", scm_tcsr_boot_misc_read(), 0);
+	ret = scm_io_write(TCSR_BOOT_MISC_DETECT, SCM_EDLOAD_VAL);
+	edl_diag_line("io write=%d", (uint32_t)ret, 0);
+	edl_diag_line("tcsr2=%08x", scm_tcsr_boot_misc_read(), 0);
+	edl_diag_line("RESET IN 10s", 0, 0);
+	mdelay(10000);
+}
+
 /* Hint screen shown while the single-dot key is held. */
 static void chg_draw_dot_hint(void)
 {
@@ -5406,6 +5457,7 @@ normal_boot:
 				boot_into_fastboot = true;
 				break;
 			case BQ_EDL:
+				bq268_edl_diag();
 				reboot_device(EMERGENCY_DLOAD);
 				dprintf(CRITICAL, "bq268: EDL reboot failed\n");
 				boot_into_fastboot = true;

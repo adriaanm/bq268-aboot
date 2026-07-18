@@ -1391,13 +1391,23 @@ int scm_dload_mode(enum reboot_reason mode)
 	else
 		dload_type = 0;
 
-	/* Write to the Boot MISC register */
-	ret = is_scm_call_available(SCM_SVC_BOOT, SCM_DLOAD_CMD);
+	/* Write to the Boot MISC register.
+	 *
+	 * BQ268: for EMERGENCY_DLOAD always write TCSR directly — the TZ
+	 * SCM_DLOAD_CMD path reports success but PBL does not enter EDL
+	 * afterwards, while scm_io_write(TCSR, 0x01) + warm reset is the
+	 * same sequence the kernel's reboot-edl uses and is proven on this
+	 * board. */
+	if (dload_type == SCM_EDLOAD_MODE) {
+		ret = scm_io_write(TCSR_BOOT_MISC_DETECT, dload_type);
+	} else {
+		ret = is_scm_call_available(SCM_SVC_BOOT, SCM_DLOAD_CMD);
 
-	if (ret > 0)
-		ret = scm_call2_atomic(SCM_SVC_BOOT, SCM_DLOAD_CMD, dload_type, 0);
-	else
-		ret = scm_io_write(TCSR_BOOT_MISC_DETECT,dload_type);
+		if (ret > 0)
+			ret = scm_call2_atomic(SCM_SVC_BOOT, SCM_DLOAD_CMD, dload_type, 0);
+		else
+			ret = scm_io_write(TCSR_BOOT_MISC_DETECT,dload_type);
+	}
 
 	if(ret) {
 		dprintf(CRITICAL, "Failed to write to boot misc: %d\n", ret);

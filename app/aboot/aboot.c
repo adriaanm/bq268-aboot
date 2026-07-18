@@ -5111,6 +5111,7 @@ int bq268_charge_mode(void)
 	int boot = 0, fast = 0, edl = 0;
 	int phase = 0, ptt_prev = 0, dot_prev = 0;
 	int screen_on = 0, screen_frames = 0;
+	int ptt_armed = 1;   /* 0 while a PTT press from before entry persists */
 
 	chg_fb = fbcon_display();   /* may be NULL if the panel didn't init */
 
@@ -5128,6 +5129,21 @@ int bq268_charge_mode(void)
 	gpio_tlmm_config(BQ268_GPIO_LED_GREEN, 0, GPIO_OUTPUT, GPIO_NO_PULL,
 			 GPIO_2MA, GPIO_DISABLE);
 	chg_leds_off();
+
+	/* Entered with PTT already down (the hold-PTT-at-boot menu gesture):
+	 * light the screen right away, and require a release before the
+	 * hold-to-boot counter arms — otherwise the same press that opened
+	 * the menu would boot straight through it 2s later. */
+	if (chg_key_held(BQ268_GPIO_PTT)) {
+		uint32_t vbat0 = pm8x41_get_batt_voltage();
+		ptt_armed = 0;
+		ptt_prev = 1;
+		chg_draw_screen(chg_batt_pct(vbat0),
+				vbat0 != 0 && vbat0 < BATT_LOW_UV,
+				chg_usb_present());
+		chg_backlight(1);
+		screen_on = 1;
+	}
 
 	dprintf(INFO, "bq268: entering off-mode charge/standby loop\n");
 
@@ -5183,7 +5199,7 @@ int bq268_charge_mode(void)
 				screen_on = 1;
 				screen_frames = 0;
 			}
-			if (++boot >= BOOT_HOLD_FRAMES) {
+			if (ptt_armed && ++boot >= BOOT_HOLD_FRAMES) {
 				chg_leds_off();
 				chg_backlight(1);   /* lit for the kernel handoff */
 				dprintf(INFO, "bq268: PTT held -> booting\n");
@@ -5192,6 +5208,14 @@ int bq268_charge_mode(void)
 		} else {
 			boot = 0; fast = 0; edl = 0;
 		}
+		if (!ptt)
+			ptt_armed = 1;
+
+		/* Falling edge of the dot key reverts the hint to the normal
+		 * standby screen (keeps the current wake window running). */
+		if (!dot && dot_prev && screen_on)
+			chg_draw_screen(chg_batt_pct(vbat), low, charging);
+
 		ptt_prev = ptt;
 		dot_prev = dot;
 
@@ -5365,12 +5389,18 @@ normal_boot:
 	 * it fires on every cold boot (battery insert, etc.) — which would drop a
 	 * normal power-up into charge mode (and, with no USB, an instant
 	 * shutdown).  Gate strictly on the USB/DC charger wake bits, no power key,
-	 * no reset.  Never on the fastboot/recovery paths. */
+	 * no reset.  Never on the fastboot/recovery paths.
+	 *
+	 * Additionally, holding PTT through *any* boot (cold or warm — e.g. a
+	 * battery re-insert or an Alpine reboot) opens the same standby screen
+	 * as a menu; bq268_charge_mode() sees the pre-existing press and
+	 * requires a release before hold-PTT-to-boot re-arms. */
 	if (!boot_into_fastboot && !boot_into_recovery) {
 		uint8_t chg_pon = pm8x41_get_pon_reason();
-		if (pm8x41_get_is_cold_boot() &&
-		    !(chg_pon & HARD_RST) && !(chg_pon & KPDPWR_N) &&
-		    ((chg_pon & USB_CHG) || (chg_pon & DC_CHG))) {
+		if ((pm8x41_get_is_cold_boot() &&
+		     !(chg_pon & HARD_RST) && !(chg_pon & KPDPWR_N) &&
+		     ((chg_pon & USB_CHG) || (chg_pon & DC_CHG))) ||
+		    chg_key_held(BQ268_GPIO_PTT)) {
 			switch (bq268_charge_mode()) {
 			case BQ_FASTBOOT:
 				boot_into_fastboot = true;

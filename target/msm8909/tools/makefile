@@ -14,7 +14,11 @@ endif
 
 APPSBOOTHEADER: $(ABOOTMBN)
 
-STOCK_ABOOT := $(LK_TOP_DIR)/origs/aboot.bin
+# The stock aboot.bin is proprietary and lives outside this repo, in the
+# top-level partition dump. Override with STOCK_ABOOT=... if it's elsewhere.
+# If it isn't found, the build still produces the unsigned emmc_appsboot.mbn
+# and just skips the Qualcomm-format aboot_signed.bin (see the wildcard below).
+STOCK_ABOOT ?= $(LK_TOP_DIR)/../edl-dump/aboot.bin
 SIGNED_ABOOTMBN := aboot_signed.bin
 
 $(ABOOTMBN): $(OUTELF_STRIP)

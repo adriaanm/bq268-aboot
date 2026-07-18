@@ -34,41 +34,35 @@ The project reconstructs the stock `aboot.bin` from CAF LK sources plus ODM-spec
 | `docs/boot_analysis.md` | Boot image structure: header fields, DTB handling, kernel/keypad/DTS analysis, kernel build strategy |
 | `docs/device_properties.md` | Device properties from `getprop`/`build.prop`, partition layout, fastboot vars |
 | `docs/memory_layout.md` | Full memory map reverse-engineered from disassembly: boot flow phases, address forcing, DDR checks, appended DTB search |
-| `decompiled_v2/` | Split decompilation: per-source-file modules mirroring LK tree layout |
-| `decompiled_v2/correlation.json` | Function correlation results |
-| `decompiled_v2/stock_symbol_table_gcc48.json` | Reconstructed symbol table for stock binary (GCC 4.8 correlations) |
-| `decompiled_v2/stock_symbols.idc` | IDA/Ghidra import script for stock symbols |
-| `decompiled_v2/stock_symbols.map` | Linker-style map for stock symbols |
+
+> **Reverse-engineering artifacts have moved out.** The reconstruction is
+> complete, so the stock-binary decompilation (`decompiled_v2/`, symbol tables,
+> correlation JSON) and the archaeology tooling that produced it now live in the
+> sibling repo **`../bq268-aboot-re`**. This repo is now a self-contained LK fork
+> — only the custom BQ268 device code and the build/flash tooling remain. The
+> proprietary stock `aboot.bin` referenced by that tooling lives in the top-level
+> partition dump **`../edl-dump/`** (also where the build reads it for signing).
 
 ## Scripts
 
-### `tools/correlate_functions.py` (v5)
-Matches Ghidra-decompiled functions from stock `aboot.bin` against the compiled LK ELF using 6 passes:
-1. **Exact binary hash** — identical machine code
-2. **Masked ARM signature** — ignores relocatable fields (MOVW/MOVT immediates, branch offsets, PC-relative loads)
-3. **Source string overlap** — compares strings extracted from binary (via MOVW/MOVT decoding) against strings grep'd from LK source
-4. **Unique source string** — single distinctive string maps to exactly one ELF function
-5. **Positional** — fills gaps between anchor matches within the same source file
-6. **Name in string** — function name appears in its own debug/error strings
+The stock-binary reverse-engineering scripts (`correlate_functions.py`,
+`correlate_v6.py`, `classify_functions.py`, `split_and_label.py`,
+`resplit_v2.py`, `compare_functions.py`) moved to **`../bq268-aboot-re/tools/`**
+along with their `decompiled_v2/` output — the reconstruction is done and they
+aren't part of building for the device. Only device-facing tooling remains here:
 
-### `tools/correlate_v6.py` (v6, region-based)
-Enhanced version adding two-phase region matching:
-- Phase 1: Same string/binary passes as v5 to establish anchor points
-- Phase 2: Uses linker layout insight (object files link in consistent order) to map ELF source-file regions onto stock binary address ranges, then matches remaining functions by count and position within each region
+### `tools/sign_mbn.py`
+Wraps the stripped LK ELF into the Qualcomm-format `aboot_signed.bin` (4 phdrs +
+hash segment) by copying the signature/cert chain from the stock `aboot.bin`
+(`--mode=stock`; won't cryptographically verify, but the device is unlocked).
+**Invoked automatically by the build** (`target/msm8909/tools/makefile`) when the
+stock binary is found; `--stock` defaults to `../edl-dump/aboot.bin`, override
+with `STOCK_ABOOT=...`. Without it the build still emits the unsigned
+`emmc_appsboot.mbn` and skips `aboot_signed.bin`.
 
-### `tools/classify_functions.py`
-Post-processing step that classifies still-unmatched functions using:
-- **String file references** — many functions contain `__FILE__` paths (e.g., `"platform/msm_shared/scm.c"`) from assert/dprintf macros
-- **ODM indicators** — SPI/ST7735S-related strings identify ODM additions
-- **Address proximity** — if a function sits between two functions from the same source file, it likely belongs there too
-
-Results: 439/1101 functions classified (52.3% by code bytes). 662 remain unclassified (mostly small utility/crypto functions without strings).
-
-### `tools/split_and_label.py`
-Splits the monolithic `aboot.c` into per-source-file modules using correlation data (v1, produces `decompiled_aboot_src/split/`).
-
-### `tools/resplit_v2.py`
-Improved v2 splitter that produces `decompiled_v2/` with proper LK source tree layout.
+### `tools/gen_compile_commands.py`
+Generates `compile_commands.json` for clangd from a `make -n` dry run (see the
+clangd note below). Rerun after adding files or changing build flags.
 
 ### `tools/check_bootimg.py`
 Simulates the ODM aboot's boot.img validation — all checks verified against ARM32 disassembly. Validates:
@@ -81,11 +75,6 @@ Simulates the ODM aboot's boot.img validation — all checks verified against AR
 - DTB board-id matching feasibility (qcom,msm-id / qcom,board-id / qcom,pmic-id)
 
 Usage: `python3 tools/check_bootimg.py <boot.img>`
-
-### `tools/compare_functions.py`
-Function-by-function comparison between stock `aboot.bin` and rebuilt LK ELF. Classifies each matched pair as EXACT/TRIVIAL/MODIFIED/MISMATCH, and reports STOCK_ONLY and REBUILT_ONLY functions. Outputs `comparison_report.md`.
-
-Usage: `python3 tools/compare_functions.py`
 
 ## ODM Modifications (vs stock CAF)
 
@@ -402,7 +391,7 @@ explains the missing menu).
 
 ## Binary Comparison (Stock vs Rebuilt)
 
-### Function-level Matching (via `tools/compare_functions.py`)
+### Function-level Matching (via `bq268-aboot-re/tools/compare_functions.py`)
 
 | Category | Count | Bytes |
 |----------|------:|------:|

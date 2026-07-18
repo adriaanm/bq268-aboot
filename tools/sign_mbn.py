@@ -8,23 +8,23 @@ Creates a Qualcomm-format signed ELF by:
 3. RSA-signing the hash table
 4. Building a proper X.509 certificate chain
 
-Two signing modes:
-  --mode=stock   Copy signature + cert chain from stock (signature won't verify)
-  --mode=resign  Generate new keys, properly sign (default)
+Signs by copying the stock signature + QPSA cert chain (cached by
+--extract-certs into certs/aboot_certs.bin) into the rebuilt image's hash
+segment. This is mandatory: SBL1 enforces a fused root of trust on aboot's cert
+chain, so a self-generated chain HARD-BRICKS the device (no boot, no USB;
+recover only via EDL test points). There is deliberately no self-sign mode —
+see CLAUDE.md "DO NOT self-sign aboot".
 
 Usage:
-  python3 tools/sign_mbn.py
-  python3 tools/sign_mbn.py --mode=stock
+  python3 tools/sign_mbn.py --extract-certs --stock /path/to/stock/aboot.bin
   python3 tools/sign_mbn.py --input path/to/mbn --output path/to/signed.bin
 """
 
 import argparse
 import hashlib
 import struct
-import subprocess
 import sys
 import os
-import tempfile
 
 # ELF constants
 ELFMAG = b'\x7fELF'
@@ -45,14 +45,6 @@ HASH_ALGO_SIZE = 32  # SHA-256
 PHDR_FLAGS_NULL0 = 0x07000000
 PHDR_FLAGS_HASH  = 0x02200000
 PHDR_FLAGS_LOAD  = 0x07
-
-# Qualcomm attestation cert OU fields for aboot (SW_ID=9)
-ATTEST_SW_ID   = "0000000000000009"
-ATTEST_HW_ID   = "0000000000000000"
-ATTEST_OEM_ID  = "0000"
-ATTEST_MODEL_ID = "0000"
-ATTEST_SHA_TYPE = "0001"  # SHA-256
-ATTEST_DEBUG   = "0000000000000002"
 
 
 def parse_elf32(data):
@@ -139,101 +131,6 @@ def read_certs_file(path):
     if len(signature) != sig_size or len(cert_chain) != cert_size:
         raise ValueError(f"{path}: truncated certs file")
     return signature, cert_chain, sig_size, cert_size
-
-
-def generate_keys_and_certs(tmpdir, sw_size_hex):
-    """Generate RSA-2048 keys and X.509 cert chain matching Qualcomm format."""
-    root_key = os.path.join(tmpdir, "root.key")
-    ca_key = os.path.join(tmpdir, "ca.key")
-    attest_key = os.path.join(tmpdir, "attest.key")
-    root_cert = os.path.join(tmpdir, "root.der")
-    ca_cert = os.path.join(tmpdir, "ca.der")
-    attest_cert = os.path.join(tmpdir, "attest.der")
-
-    def run(cmd):
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-        if r.returncode != 0:
-            print(f"CMD FAILED: {cmd}\n{r.stderr}")
-            sys.exit(1)
-
-    # Generate RSA-2048 keys
-    for kf in [root_key, ca_key, attest_key]:
-        run(f"openssl genrsa -out {kf} 2048 2>/dev/null")
-
-    # Root cert (self-signed) - generate as PEM for CA signing, then convert
-    root_pem = os.path.join(tmpdir, "root.pem")
-    ca_pem = os.path.join(tmpdir, "ca.pem")
-    root_subj = (
-        "/C=US/ST=California/L=San Diego"
-        "/OU=General Use Test Key (for testing only)"
-        "/OU=CDMA Technologies/O=QUALCOMM"
-        "/CN=QPSA F4 TEST ROOT"
-    )
-    run(f'openssl req -new -x509 -key {root_key} -out {root_pem} '
-        f'-days 7300 -sha256 -subj "{root_subj}"')
-    run(f'openssl x509 -in {root_pem} -out {root_cert} -outform DER')
-
-    # CA cert (signed by root)
-    ca_subj = (
-        "/C=US/ST=CA/L=San Diego"
-        "/OU=CDMA Technologies/O=QUALCOMM"
-        "/CN=QPSA F4 TEST CA"
-    )
-    ca_csr = os.path.join(tmpdir, "ca.csr")
-    run(f'openssl req -new -key {ca_key} -out {ca_csr} '
-        f'-sha256 -subj "{ca_subj}"')
-    run(f'openssl x509 -req -in {ca_csr} -CA {root_pem} -CAkey {root_key} '
-        f'-out {ca_pem} -set_serial 5 -days 7300 -sha256')
-    run(f'openssl x509 -in {ca_pem} -out {ca_cert} -outform DER')
-
-    # Attestation cert (signed by CA) with Qualcomm OU fields
-    attest_subj = (
-        f"/C=US/CN=SecTools Test User/L=San Diego/O=SecTools/ST=California"
-        f"/OU=01 {ATTEST_SW_ID} SW_ID"
-        f"/OU=02 {ATTEST_HW_ID} HW_ID"
-        f"/OU=04 {ATTEST_OEM_ID} OEM_ID"
-        f"/OU=05 {sw_size_hex} SW_SIZE"
-        f"/OU=06 {ATTEST_MODEL_ID} MODEL_ID"
-        f"/OU=07 {ATTEST_SHA_TYPE} SHA256"
-        f"/OU=03 {ATTEST_DEBUG} DEBUG"
-    )
-    attest_csr = os.path.join(tmpdir, "attest.csr")
-    run(f'openssl req -new -key {attest_key} -out {attest_csr} '
-        f'-sha256 -subj "{attest_subj}"')
-    run(f'openssl x509 -req -in {attest_csr} -CA {ca_pem} -CAkey {ca_key} '
-        f'-out {attest_cert} -outform DER -set_serial 1 -days 7300 -sha256')
-
-    # Read all artifacts
-    with open(attest_key, 'rb') as f:
-        attest_key_pem = f.read()
-    certs_der = []
-    for cf in [attest_cert, ca_cert, root_cert]:
-        with open(cf, 'rb') as f:
-            certs_der.append(f.read())
-
-    return attest_key_pem, certs_der
-
-
-def rsa_sign_hash_table(attest_key_pem, hash_data, tmpdir):
-    """RSA-sign the hash table using PKCS#1 v1.5 with SHA-256."""
-    key_file = os.path.join(tmpdir, "attest.key")
-    data_file = os.path.join(tmpdir, "hashtable.bin")
-    sig_file = os.path.join(tmpdir, "signature.bin")
-
-    with open(key_file, 'wb') as f:
-        f.write(attest_key_pem)
-    with open(data_file, 'wb') as f:
-        f.write(hash_data)
-
-    r = subprocess.run(
-        f'openssl dgst -sha256 -sign {key_file} -out {sig_file} {data_file}',
-        shell=True, capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"Signing failed: {r.stderr}")
-        sys.exit(1)
-
-    with open(sig_file, 'rb') as f:
-        return f.read()
 
 
 def build_signed_elf(input_data, signature, cert_chain_bytes, sig_size,
@@ -430,9 +327,6 @@ def main():
                                              'build-msm8909/aboot_signed.bin'))
     parser.add_argument('--pad', type=int, default=1048576,
                         help='Pad output to this size (default: 1MB)')
-    parser.add_argument('--mode', choices=['stock', 'resign'],
-                        default='resign',
-                        help='stock=copy sig from certs file, resign=new keys')
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
 
@@ -473,104 +367,27 @@ def main():
     with open(args.input, 'rb') as f:
         input_data = f.read()
 
-    if args.mode == 'stock':
-        # Mode 1: copy signature and certs cached from the stock binary
-        # (signature won't cryptographically verify — fine, device unlocked).
-        if not os.path.exists(args.certs):
-            print(f"\nERROR: cert chain not found: {args.certs}\n"
-                  f"       The Qualcomm-format aboot_signed.bin needs the stock "
-                  f"signature/cert chain, which is proprietary and NOT tracked.\n"
-                  f"       One-time setup — extract it from the stock aboot.bin "
-                  f"(in the partition dump):\n"
-                  f"         python3 tools/sign_mbn.py --extract-certs "
-                  f"--stock /path/to/edl-dump/aboot.bin\n"
-                  f"       (defaults to --stock $ABOOT_BIN or ../edl-dump/aboot.bin).",
-                  file=sys.stderr)
-            sys.exit(2)
-        print(f"\nMode: stock (cert chain from {args.certs})")
-        signature, cert_chain, sig_size, cert_size = \
-            read_certs_file(args.certs)
-        signed, _ = build_signed_elf(input_data, signature, cert_chain,
-                                     sig_size, cert_size)
-    else:
-        # Mode 2: Generate new keys and properly sign
-        print("\nMode: resign (generating new keys, proper RSA signature)")
-
-        # We need to know sig_size and cert_chain_size upfront to build
-        # the ELF structure. Do a two-pass approach:
-        # Pass 1: build with dummy sig/certs to get hash table
-        # Pass 2: sign hash table, rebuild with real sig/certs
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            # Get LOAD segment size for SW_SIZE field in attestation cert
-            hdr, phdrs = parse_elf32(input_data)
-            load_filesz = 0
-            for p in phdrs:
-                if p['p_type'] == PT_LOAD:
-                    load_filesz = p['p_filesz']
-            sw_size_hex = f"{load_filesz >> 3:08X}"
-
-            # Generate keys and certs
-            print("  Generating RSA-2048 keys and X.509 certificate chain...")
-            attest_key_pem, certs_der = generate_keys_and_certs(
-                tmpdir, sw_size_hex)
-
-            # Build cert chain: concatenated DER certs, padded to 0x1800
-            CERT_CHAIN_SIZE = 0x1800  # 6144 bytes (matches stock)
-            SIG_SIZE = 0x100  # 256 bytes (RSA-2048)
-
-            raw_certs = b''.join(certs_der)
-            if len(raw_certs) > CERT_CHAIN_SIZE:
-                print(f"ERROR: cert chain too large: {len(raw_certs)} > "
-                      f"{CERT_CHAIN_SIZE}")
-                sys.exit(1)
-            # Pad with 0xFF (matching stock padding pattern)
-            cert_chain = raw_certs + b'\xff' * (CERT_CHAIN_SIZE -
-                                                 len(raw_certs))
-
-            # Pass 1: Build ELF with dummy signature to get hash table
-            dummy_sig = b'\x00' * SIG_SIZE
-            signed, hash_table = build_signed_elf(
-                input_data, dummy_sig, cert_chain, SIG_SIZE, CERT_CHAIN_SIZE)
-
-            # Sign the hash table (all hashes concatenated)
-            print("\n  Signing hash table with attestation key...")
-            signature = rsa_sign_hash_table(attest_key_pem, hash_table,
-                                            tmpdir)
-            if len(signature) != SIG_SIZE:
-                print(f"ERROR: signature size {len(signature)} != {SIG_SIZE}")
-                sys.exit(1)
-
-            # Pass 2: Rebuild with real signature
-            signed, _ = build_signed_elf(
-                input_data, signature, cert_chain, SIG_SIZE, CERT_CHAIN_SIZE)
-
-            # Verify the signature
-            print("\n  Verifying RSA signature...")
-            sig_file = os.path.join(tmpdir, "final_sig.bin")
-            hash_file = os.path.join(tmpdir, "final_hash.bin")
-            pub_key = os.path.join(tmpdir, "attest_pub.pem")
-
-            # Extract public key
-            key_file = os.path.join(tmpdir, "attest.key")
-            subprocess.run(
-                f'openssl rsa -in {key_file} -pubout -out {pub_key}',
-                shell=True, capture_output=True)
-
-            # Write final signature and hash table
-            with open(sig_file, 'wb') as f:
-                f.write(signed[HASH_SEG_OFFSET + 0x28 + 4 * HASH_ALGO_SIZE:
-                               HASH_SEG_OFFSET + 0x28 + 4 * HASH_ALGO_SIZE +
-                               SIG_SIZE])
-            with open(hash_file, 'wb') as f:
-                f.write(signed[HASH_SEG_OFFSET + 0x28:
-                               HASH_SEG_OFFSET + 0x28 + 4 * HASH_ALGO_SIZE])
-
-            r = subprocess.run(
-                f'openssl dgst -sha256 -verify {pub_key} '
-                f'-signature {sig_file} {hash_file}',
-                shell=True, capture_output=True, text=True)
-            print(f"  RSA verify: {r.stdout.strip()}")
+    # Copy the stock signature + cert chain (cached in the certs file) into the
+    # rebuilt image's hash segment. This is the ONLY supported signing path:
+    # SBL1 enforces a fused root of trust on aboot's cert chain, so the stock
+    # QPSA chain is mandatory and a self-generated one bricks the device. The
+    # hash-table signature itself is not verified (it's over the stock hashes,
+    # not our rebuilt code), which is why copying it is sufficient.
+    if not os.path.exists(args.certs):
+        print(f"\nERROR: cert chain not found: {args.certs}\n"
+              f"       The Qualcomm-format aboot_signed.bin needs the stock "
+              f"signature/cert chain, which is proprietary and NOT tracked.\n"
+              f"       One-time setup — extract it from the stock aboot.bin "
+              f"(in the partition dump):\n"
+              f"         python3 tools/sign_mbn.py --extract-certs "
+              f"--stock /path/to/edl-dump/aboot.bin\n"
+              f"       (defaults to --stock $ABOOT_BIN or ../edl-dump/aboot.bin).",
+              file=sys.stderr)
+        sys.exit(2)
+    print(f"\nSigning with stock cert chain from {args.certs}")
+    signature, cert_chain, sig_size, cert_size = read_certs_file(args.certs)
+    signed, _ = build_signed_elf(input_data, signature, cert_chain,
+                                 sig_size, cert_size)
 
     # Pad
     if args.pad and len(signed) < args.pad:

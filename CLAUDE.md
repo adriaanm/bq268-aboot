@@ -1,5 +1,24 @@
 # BQ268 "UdoSmart" aboot.bin Reconstruction Project
 
+> ## ⚠️ DO NOT self-sign aboot — it BRICKS the device (2026-07-18)
+>
+> **The stock QPSA cert chain is mandatory. You cannot generate your own certs,
+> despite `secure:no`/`unlocked:yes`.** SBL1 enforces a root-of-trust on aboot's
+> cert chain (the QPSA F4 TEST root is almost certainly fused). A flashed aboot
+> whose cert chain does not root there fails to load — **hard brick, no boot, no
+> USB**, recoverable only by shorting the **EDL test points** to force PBL into
+> `9008` (soldering required — normal `reboot-edl` needs a booting Alpine).
+>
+> Proven the hard way: an image identical to the known-good one in **only** the
+> signature+cert bytes (a self-generated RSA cert chain) bricked a device.
+> Curiously the *hash-table signature itself* is NOT verified — the stock
+> signature is over the stock hashes, not our rebuilt code, yet stock-cert
+> images boot fine. It is the **cert chain / root** that is checked.
+>
+> `sign_mbn.py` therefore **only** does stock-cert signing (copies the extracted
+> stock cert chain — see "Initial setup"). The self-sign code was removed
+> outright; there is no way to build a self-signed image, by design.
+
 ## Overview
 
 This is a fork of the CAF LK (Little Kernel) bootloader targeting only the **BQ268 "UdoSmart"** walkie-talkie device by **udotech**. The device runs MSM8909 (Snapdragon 210) with Android 8.1 Go.
@@ -53,13 +72,13 @@ aren't part of building for the device. Only device-facing tooling remains here:
 
 ### `tools/sign_mbn.py`
 Wraps the stripped LK ELF into the Qualcomm-format `aboot_signed.bin` (4 phdrs +
-hash segment) by copying the signature/cert chain cached in
-`certs/aboot_certs.bin` (`--mode=stock`; won't cryptographically verify, but the
-device is unlocked). **Invoked automatically by the build**
+hash segment) by copying the stock signature/cert chain cached in
+`certs/aboot_certs.bin`. **Invoked automatically by the build**
 (`target/msm8909/tools/makefile`); override the certs path with
 `ABOOT_CERTS=...`. `--extract-certs` populates that file from the stock
 `aboot.bin` (see "Initial setup" above). Missing certs is a hard build error,
-not a silent skip.
+not a silent skip. There is intentionally **no self-sign mode** — see the brick
+warning at the top of this file.
 
 ### `tools/gen_compile_commands.py`
 Generates `compile_commands.json` for clangd from a `make -n` dry run (see the
@@ -247,7 +266,7 @@ python3 tools/sign_mbn.py --extract-certs --stock ../edl-dump/aboot.bin
 ```
 
 This caches just the ~6 KB signature+cert chain; the full stock binary is never
-needed again. The build (`tools/sign_mbn.py --mode=stock`, invoked by
+needed again. The build (`tools/sign_mbn.py`, invoked by
 `target/msm8909/tools/makefile`) reads only this file. **If it is missing the
 build fails** with the extraction command — it does not silently produce an
 unsigned image you might mistake for flashable. (The signature won't
@@ -325,6 +344,19 @@ uv run tools/usb_diag.py --flash-aboot ../bq268-aboot/build-msm8909/aboot_signed
 `--flash-aboot` uploads the console programmer via Sahara, scripts
 `e` → `G` → `F aboot` (verified write with readback SHA-256), and `--confirm`
 answers the destructive-write gate so it runs unattended.
+
+`aboot_signed.bin` is always stock-cert-signed (`sign_mbn.py` has no other
+mode). It is the only image safe to flash.
+
+> **Brick + recovery, 2026-07-18 (resolved).** A self-signed aboot was flashed to
+> test whether the stock certs could be avoided; it hard-bricked (no boot, no
+> USB), so `reboot-edl` was unavailable — recovery required shorting the **EDL
+> test points** to force PBL into `9008`, then reflashing the stock-cert
+> `aboot_signed.bin`. Device recovered. Lesson captured in the brick warning at
+> the top of this file; the self-sign path has since been removed from
+> `sign_mbn.py`. **TODO (still open):** locate and photo-document the exact EDL
+> test points on this board — the only recovery route when aboot won't boot, so
+> worth mapping before it's needed again.
 
 ### EDL from aboot: attempted, does not work (2026-07-18)
 
@@ -453,8 +485,25 @@ The 41 MODIFIED are all unfixable (compiler codegen differences, libgcc, openssl
 - **F3+F6 combo** — triggers emergency download mode
 - **VB cmdline params** — hardcoded `androidboot.verifiedbootstate=orange`, `veritymode=enforcing`, `keymaster=1` in `#else` branch (since `VERIFIED_BOOT` is now 1 but device is unlocked)
 
-### QPSA Certificates
-Stock has embedded QPSA F4 TEST CA0 certificate (~1.3KB). **Irrelevant when unlocked** — `boot_verify_image()` is skipped entirely when `device.is_unlocked == true`. Our build still copies the stock signature + cert chain into `aboot_signed.bin`'s hash segment so SBL1 accepts the image's *format*; that blob is cached (git-ignored) in `certs/aboot_certs.bin` — see "Initial setup".
+### QPSA Certificates — REQUIRED, not optional (the brick, 2026-07-18)
+Stock embeds the QPSA F4 TEST CA0 cert chain (~1.3KB sig + 6KB certs). It is
+**tempting but WRONG** to think it's irrelevant when unlocked: `unlocked`/`secure:no`
+only skips aboot's *own* `boot_verify_image()` of the boot/recovery images it
+loads — it does **not** change how the *stage above* (SBL1) authenticates aboot
+itself. SBL1 checks aboot's cert chain against a fused root of trust (the QPSA
+test root), so:
+- **Stock cert chain → boots**, even though the copied stock signature is over
+  the stock hashes, not our rebuilt code (the hash-table signature is not the
+  gate; the cert-chain root is).
+- **Self-generated cert chain → hard brick** (see the warning at the top of this
+  file). Confirmed on-device by flashing a self-signed image that differed
+  from a known-good one in only the sig+cert bytes.
+
+So the build **must** copy the stock signature + cert chain into
+`aboot_signed.bin`'s hash segment. That blob is cached (git-ignored) in
+`certs/aboot_certs.bin` — see "Initial setup". It is proprietary but load-bearing;
+losing it means you cannot build a bootable aboot without re-extracting from a
+stock `aboot.bin`.
 
 ## Key Lessons Learned
 

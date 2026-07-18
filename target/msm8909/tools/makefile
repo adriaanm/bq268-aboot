@@ -28,7 +28,7 @@ SIGNED_ABOOTMBN := aboot_signed.bin
 $(ABOOTMBN): $(OUTELF_STRIP)
 	$(hide) cp -f $(OUTELF_STRIP) $(APPSBOOTOUT_DIR)/$(ABOOTMBN)
 	@echo "Creating Qualcomm-format ELF (4 phdrs + hash segment)..."
-	$(hide) python3 $(LK_TOP_DIR)/tools/sign_mbn.py --mode=stock \
+	$(hide) python3 $(LK_TOP_DIR)/tools/sign_mbn.py \
 		--certs $(ABOOT_CERTS) \
 		--input $(APPSBOOTOUT_DIR)/$(ABOOTMBN) \
 		--output $(APPSBOOTOUT_DIR)/$(SIGNED_ABOOTMBN)

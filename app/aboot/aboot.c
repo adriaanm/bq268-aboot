@@ -5061,6 +5061,19 @@ static void chg_draw_screen(int pct, int low, int charging)
 	mdss_spi_display_update(chg_fb);
 }
 
+/* Hint screen shown while the single-dot key is held. */
+static void chg_draw_dot_hint(void)
+{
+	if (!chg_fb)
+		return;
+
+	chg_fill_rect(0, 0, CHG_LW, CHG_LH, RGB565_BLACK);
+	chg_text_center(8, "WATA", RGB565_GREEN, 4);
+	chg_text_center(85, "hold for fastboot", RGB565_WHITE, 1);
+	chg_text_center(102, "(+PTT for EDL)", RGB565_WHITE, 1);
+	mdss_spi_display_update(chg_fb);
+}
+
 /* One ~20ms LED frame: software-PWM breathing (or steady/off) per state.
  * *phase rides a 0..2*STEPS triangle wave for the breathing envelope. */
 static void chg_led_frame(int pressed, int charging, int low, int *phase)
@@ -5096,7 +5109,7 @@ static void chg_led_frame(int pressed, int charging, int low, int *phase)
 int bq268_charge_mode(void)
 {
 	int boot = 0, fast = 0, edl = 0;
-	int phase = 0, ptt_prev = 0;
+	int phase = 0, ptt_prev = 0, dot_prev = 0;
 	int screen_on = 0, screen_frames = 0;
 
 	chg_fb = fbcon_display();   /* may be NULL if the panel didn't init */
@@ -5126,6 +5139,15 @@ int bq268_charge_mode(void)
 		int dot = chg_key_held(BQ268_GPIO_DOT);
 		int pressed = ptt || dot;
 
+		/* Rising edge of the dot key wakes the LCD with the
+		 * fastboot/EDL hint (works whether or not PTT is down). */
+		if (dot && !dot_prev) {
+			chg_draw_dot_hint();
+			chg_backlight(1);
+			screen_on = 1;
+			screen_frames = 0;
+		}
+
 		/* Action state machine (combos win over single keys). */
 		if (dot && ptt) {
 			boot = 0; fast = 0;
@@ -5138,6 +5160,17 @@ int bq268_charge_mode(void)
 			boot = 0; edl = 0;
 			if (++fast >= FASTBOOT_HOLD_FRAMES) {
 				chg_leds_off();
+				/* Show a fastboot screen and light the panel — this
+				 * exit skips the normal splash path, and the backlight
+				 * must also survive into `fastboot continue`. */
+				if (chg_fb) {
+					chg_fill_rect(0, 0, CHG_LW, CHG_LH,
+						      RGB565_BLACK);
+					chg_text_center(20, "WATA", RGB565_GREEN, 4);
+					chg_text_center(90, "FASTBOOT", RGB565_WHITE, 2);
+					mdss_spi_display_update(chg_fb);
+				}
+				chg_backlight(1);
 				dprintf(INFO, "bq268: dot -> fastboot\n");
 				return BQ_FASTBOOT;
 			}
@@ -5160,6 +5193,7 @@ int bq268_charge_mode(void)
 			boot = 0; fast = 0; edl = 0;
 		}
 		ptt_prev = ptt;
+		dot_prev = dot;
 
 		/* Auto-sleep the backlight after the wake window. */
 		if (screen_on && ++screen_frames >= SCREEN_ON_FRAMES) {

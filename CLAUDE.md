@@ -53,12 +53,13 @@ aren't part of building for the device. Only device-facing tooling remains here:
 
 ### `tools/sign_mbn.py`
 Wraps the stripped LK ELF into the Qualcomm-format `aboot_signed.bin` (4 phdrs +
-hash segment) by copying the signature/cert chain from the stock `aboot.bin`
-(`--mode=stock`; won't cryptographically verify, but the device is unlocked).
-**Invoked automatically by the build** (`target/msm8909/tools/makefile`) when the
-stock binary is found; `--stock` defaults to `../edl-dump/aboot.bin`, override
-with `STOCK_ABOOT=...`. Without it the build still emits the unsigned
-`emmc_appsboot.mbn` and skips `aboot_signed.bin`.
+hash segment) by copying the signature/cert chain cached in
+`certs/aboot_certs.bin` (`--mode=stock`; won't cryptographically verify, but the
+device is unlocked). **Invoked automatically by the build**
+(`target/msm8909/tools/makefile`); override the certs path with
+`ABOOT_CERTS=...`. `--extract-certs` populates that file from the stock
+`aboot.bin` (see "Initial setup" above). Missing certs is a hard build error,
+not a silent skip.
 
 ### `tools/gen_compile_commands.py`
 Generates `compile_commands.json` for clangd from a `make -n` dry run (see the
@@ -232,6 +233,25 @@ All build flags are in `local.mk` (checked in). Only the toolchain path needs co
 make                                              # build with local.mk defaults
 TOOLCHAIN_PREFIX=/path/to/arm-eabi- make          # override toolchain
 ```
+
+### Initial setup: extract the signing certs (one-time)
+
+The flashable `aboot_signed.bin` is a Qualcomm-format ELF whose hash segment
+carries the stock signature + QPSA test cert chain. That blob is **proprietary,
+so it is not tracked** — extract it once from the stock `aboot.bin` (in the
+top-level partition dump) into the git-ignored `certs/aboot_certs.bin`:
+
+```bash
+python3 tools/sign_mbn.py --extract-certs --stock ../edl-dump/aboot.bin
+# --stock defaults to $ABOOT_BIN, else ../edl-dump/aboot.bin
+```
+
+This caches just the ~6 KB signature+cert chain; the full stock binary is never
+needed again. The build (`tools/sign_mbn.py --mode=stock`, invoked by
+`target/msm8909/tools/makefile`) reads only this file. **If it is missing the
+build fails** with the extraction command — it does not silently produce an
+unsigned image you might mistake for flashable. (The signature won't
+cryptographically verify, which is fine: the device is unlocked.)
 
 ### Toolchain Setup (x86_64 host)
 Point `TOOLCHAIN_PREFIX` at the AOSP GCC 4.8 prebuilt (runs natively):
@@ -434,7 +454,7 @@ The 41 MODIFIED are all unfixable (compiler codegen differences, libgcc, openssl
 - **VB cmdline params** — hardcoded `androidboot.verifiedbootstate=orange`, `veritymode=enforcing`, `keymaster=1` in `#else` branch (since `VERIFIED_BOOT` is now 1 but device is unlocked)
 
 ### QPSA Certificates
-Stock has embedded QPSA F4 TEST CA0 certificate (~1.3KB). **Irrelevant when unlocked** — `boot_verify_image()` is skipped entirely when `device.is_unlocked == true`.
+Stock has embedded QPSA F4 TEST CA0 certificate (~1.3KB). **Irrelevant when unlocked** — `boot_verify_image()` is skipped entirely when `device.is_unlocked == true`. Our build still copies the stock signature + cert chain into `aboot_signed.bin`'s hash segment so SBL1 accepts the image's *format*; that blob is cached (git-ignored) in `certs/aboot_certs.bin` — see "Initial setup".
 
 ## Key Lessons Learned
 

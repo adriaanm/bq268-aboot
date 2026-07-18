@@ -22,3 +22,7 @@ build-clangd/
 .claude/settings.local.json
 .cache/
 .venv/
+
+# Proprietary stock signature/cert chain, extracted on initial setup from the
+# stock aboot.bin (tools/sign_mbn.py --extract-certs). Do NOT publish.
+certs/

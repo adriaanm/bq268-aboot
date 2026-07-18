@@ -109,6 +109,38 @@ def extract_stock_certs(stock_data):
     return signature, cert_chain, sig_size, cert_size
 
 
+CERTS_MAGIC = b'BQCERT01'
+
+
+def write_certs_file(path, signature, cert_chain):
+    """Persist just the signature + cert chain (proprietary, derived from the
+    stock aboot.bin) so the build never needs the full stock binary.
+
+    Format: magic + <sig_size, cert_size> + signature + cert_chain.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(CERTS_MAGIC)
+        f.write(struct.pack('<II', len(signature), len(cert_chain)))
+        f.write(signature)
+        f.write(cert_chain)
+
+
+def read_certs_file(path):
+    """Load signature + cert chain written by write_certs_file()."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:len(CERTS_MAGIC)] != CERTS_MAGIC:
+        raise ValueError(f"{path}: not a BQCERT certs file")
+    sig_size, cert_size = struct.unpack_from('<II', data, len(CERTS_MAGIC))
+    off = len(CERTS_MAGIC) + 8
+    signature = data[off:off + sig_size]
+    cert_chain = data[off + sig_size:off + sig_size + cert_size]
+    if len(signature) != sig_size or len(cert_chain) != cert_size:
+        raise ValueError(f"{path}: truncated certs file")
+    return signature, cert_chain, sig_size, cert_size
+
+
 def generate_keys_and_certs(tmpdir, sw_size_hex):
     """Generate RSA-2048 keys and X.509 cert chain matching Qualcomm format."""
     root_key = os.path.join(tmpdir, "root.key")
@@ -381,6 +413,15 @@ def main():
                             'ABOOT_BIN',
                             os.path.join(repo_root, '..', 'edl-dump',
                                          'aboot.bin')))
+    parser.add_argument('--certs',
+                        default=os.path.join(repo_root, 'certs',
+                                             'aboot_certs.bin'),
+                        help='Extracted signature+cert-chain file that '
+                             '--mode=stock consumes (default certs/aboot_certs.bin)')
+    parser.add_argument('--extract-certs', action='store_true',
+                        help='One-time setup: read --stock and write just the '
+                             'signature+cert chain to --certs, then exit. The '
+                             'full stock binary is not needed after this.')
     parser.add_argument('--input',
                         default=os.path.join(repo_root,
                                              'build-msm8909/emmc_appsboot.mbn'))
@@ -391,32 +432,64 @@ def main():
                         help='Pad output to this size (default: 1MB)')
     parser.add_argument('--mode', choices=['stock', 'resign'],
                         default='resign',
-                        help='stock=copy sig from stock, resign=new keys')
+                        help='stock=copy sig from certs file, resign=new keys')
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
 
-    # Read stock binary
-    print(f"Reading stock: {args.stock}")
-    with open(args.stock, 'rb') as f:
-        stock_data = f.read()
+    # --extract-certs: read the proprietary stock binary once and cache just
+    # the sig + cert chain into the repo-local certs file, then stop.
+    if args.extract_certs:
+        if not os.path.exists(args.stock):
+            print(f"ERROR: stock aboot.bin not found: {args.stock}\n"
+                  f"       Point --stock (or $ABOOT_BIN) at the stock binary "
+                  f"from the partition dump.", file=sys.stderr)
+            sys.exit(1)
+        print(f"Reading stock: {args.stock}")
+        with open(args.stock, 'rb') as f:
+            stock_data = f.read()
+        if not verify_stock(stock_data):
+            print("ERROR: Hash verification against stock failed!",
+                  file=sys.stderr)
+            sys.exit(1)
+        signature, cert_chain, _, _ = extract_stock_certs(stock_data)
+        write_certs_file(args.certs, signature, cert_chain)
+        print(f"\nWrote {args.certs} "
+              f"(sig={len(signature):#x}, certs={len(cert_chain):#x}).\n"
+              f"This file is git-ignored; the build now signs without the "
+              f"full stock binary.")
+        sys.exit(0)
 
     if args.verify_only:
+        if not os.path.exists(args.stock):
+            print(f"ERROR: stock aboot.bin not found: {args.stock}",
+                  file=sys.stderr)
+            sys.exit(1)
+        with open(args.stock, 'rb') as f:
+            stock_data = f.read()
         sys.exit(0 if verify_stock(stock_data) else 1)
 
-    if not verify_stock(stock_data):
-        print("ERROR: Hash verification against stock failed!")
-        sys.exit(1)
-
     # Read input ELF
-    print(f"\nReading input: {args.input}")
+    print(f"Reading input: {args.input}")
     with open(args.input, 'rb') as f:
         input_data = f.read()
 
     if args.mode == 'stock':
-        # Mode 1: Copy signature and certs from stock (signature won't verify)
-        print("\nMode: stock (copying signature + cert chain from stock)")
+        # Mode 1: copy signature and certs cached from the stock binary
+        # (signature won't cryptographically verify — fine, device unlocked).
+        if not os.path.exists(args.certs):
+            print(f"\nERROR: cert chain not found: {args.certs}\n"
+                  f"       The Qualcomm-format aboot_signed.bin needs the stock "
+                  f"signature/cert chain, which is proprietary and NOT tracked.\n"
+                  f"       One-time setup — extract it from the stock aboot.bin "
+                  f"(in the partition dump):\n"
+                  f"         python3 tools/sign_mbn.py --extract-certs "
+                  f"--stock /path/to/edl-dump/aboot.bin\n"
+                  f"       (defaults to --stock $ABOOT_BIN or ../edl-dump/aboot.bin).",
+                  file=sys.stderr)
+            sys.exit(2)
+        print(f"\nMode: stock (cert chain from {args.certs})")
         signature, cert_chain, sig_size, cert_size = \
-            extract_stock_certs(stock_data)
+            read_certs_file(args.certs)
         signed, _ = build_signed_elf(input_data, signature, cert_chain,
                                      sig_size, cert_size)
     else:

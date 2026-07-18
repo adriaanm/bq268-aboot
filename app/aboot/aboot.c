@@ -4668,6 +4668,9 @@ void aboot_fastboot_register_commands(void)
 	int i;
 	char hw_platform_buf[MAX_RSP_SIZE];
 
+#if WITH_BQ268_CHARGE_MODE
+	extern void cmd_oem_edl(const char *arg, void *data, unsigned sz);
+#endif
 	struct fastboot_cmd_desc cmd_list[] = {
 						/* By default the enabled list is empty. */
 						{"", NULL},
@@ -4682,6 +4685,9 @@ void aboot_fastboot_register_commands(void)
 						{"continue", cmd_continue},
 						{"reboot", cmd_reboot},
 						{"reboot-bootloader", cmd_reboot_bootloader},
+#if WITH_BQ268_CHARGE_MODE
+						{"oem edl", cmd_oem_edl},
+#endif
 						{"oem unlock", cmd_oem_unlock},
 						{"oem unlock-go", cmd_oem_unlock_go},
 						{"oem lock", cmd_oem_lock},
@@ -5108,8 +5114,36 @@ static void bq268_edl_diag(void)
 	ret = scm_io_write(TCSR_BOOT_MISC_DETECT, SCM_EDLOAD_VAL);
 	edl_diag_line("io write=%d", (uint32_t)ret, 0);
 	edl_diag_line("tcsr2=%08x", scm_tcsr_boot_misc_read(), 0);
-	edl_diag_line("RESET IN 10s", 0, 0);
-	mdelay(10000);
+
+	/* Now replay reboot_device(EMERGENCY_DLOAD) step by step with a
+	 * marker before each call, so a wedge freezes the screen at the
+	 * guilty step.  Sequence mirrors platform/msm_shared/reboot.c. */
+	mdelay(2000);
+	ret = set_download_mode(EMERGENCY_DLOAD);
+	edl_diag_line("dl mode=%d", (uint32_t)ret, 0);
+	pmic_reset_configure(PON_PSHOLD_WARM_RESET);
+	edl_diag_line("pon warm ok", 0, 0);
+	ret = is_scm_call_available(SCM_SVC_PWR, SCM_IO_DISABLE_PMIC_ARBITER);
+	edl_diag_line("arb avail=%d", (uint32_t)ret, 0);
+	if (ret > 0) {
+		ret = scm_halt_pmic_arbiter();
+		edl_diag_line("arb halt=%d", (uint32_t)ret, 0);
+	}
+	edl_diag_line("PS_HOLD drop...", 0, 0);
+	mdelay(100);
+	writel(0x00, MPM2_MPM_PS_HOLD);
+	mdelay(5000);
+	edl_diag_line("NO RESET AFTER PSHOLD", 0, 0);
+}
+
+/* fastboot 'oem edl': same diagnostic EDL entry, but launched from a
+ * state where USB is provably alive — both a debug aid and, once EDL
+ * works, a practical unbrick path. */
+void cmd_oem_edl(const char *arg, void *data, unsigned sz)
+{
+	fastboot_okay("");
+	bq268_edl_diag();
+	reboot_device(EMERGENCY_DLOAD);
 }
 
 /* Hint screen shown while the single-dot key is held. */
